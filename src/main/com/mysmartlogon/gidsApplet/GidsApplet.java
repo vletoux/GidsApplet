@@ -166,6 +166,17 @@ public class GidsApplet extends Applet {
     }
 
     /**
+     * \brief Called by the JCRE when the applet is selected.
+     *
+     * A key import interrupted by a reset leaves the part already received
+     * in the flash buffer: do not keep it.
+     */
+    public boolean select() {
+        transmitManager.ClearFlashBuffer();
+        return true;
+    }
+
+    /**
      * \brief Processes an incoming APDU.
      *
      * \see APDU.

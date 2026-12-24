@@ -135,6 +135,21 @@ public class PinTests extends GidsBaseTestClass {
     }
 
     @Test
+    public void testInterruptedKeyImport() {
+        authenticateGeneral();
+        // first half of a new admin key, then the card is removed
+        execute("10 DB 3F FF 13 70 24 84 01 80 A5 1F 87 18 11 12 13 14 15 16 17 18 21 22 23");
+        simulator.reset();
+        execute("00A4040409A0000003974254465900");
+        // the admin key has not changed
+        authenticateGeneral();
+        // and a complete import is not disturbed by what was received before
+        execute("00 DB 3F FF 26 70 24 84 01 80 A5 1F 87 18 11 12 13 14 15 16 17 18 21 22 23 24 25 26 27 28 31 32 33 34 35 36 37 38 88 03 B0 73 DC");
+        deauthenticate();
+        authenticateGeneral(DatatypeConverter.parseHexBinary("111213141516171821222324252627283132333435363738"), true);
+    }
+
+    @Test
     public void testChallengesAreDifferent() {
         // the challenge must not depend on what the host sends:
         // the same request twice must not give the same challenge
