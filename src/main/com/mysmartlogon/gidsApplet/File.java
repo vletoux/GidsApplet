@@ -114,6 +114,18 @@ public abstract class File {
         state = STATE_CREATION;
     }
 
+    /**
+     * \brief Tell if the access mode byte has a security condition for the operation.
+     *
+     * \param flag_operation The operation. One of ACL_OP_*.
+     */
+    public boolean HasAccessRule(byte flag_operation) {
+        if (aclPos == -1) {
+            return false;
+        }
+        return (fcp[(short)(aclPos+2)] & flag_operation) != 0;
+    }
+
     public void CheckPermission(GidsPINManager pinManager, byte flag_operation) {
         if (state == STATE_CREATION) {
             if (this instanceof ApplicationFile) {

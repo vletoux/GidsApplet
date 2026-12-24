@@ -250,6 +250,12 @@ public class GidsApplet extends Applet {
         }
 
         fs.CheckPermission(pinManager, File.ACL_OP_DF_TERMINATE);
+        // GIDS enforces only the security conditions defined in the access mode byte
+        // of the DF: without a rule for it, the command cannot be executed.
+        // This is the case of the Microsoft profile (8C 03 03 30 30).
+        if (!fs.HasAccessRule(File.ACL_OP_DF_TERMINATE)) {
+            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+        }
         // kill me
         fs.setState(File.STATE_TERMINATED);
     }

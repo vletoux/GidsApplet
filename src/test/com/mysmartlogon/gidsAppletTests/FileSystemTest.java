@@ -253,6 +253,22 @@ public class FileSystemTest extends GidsBaseTestClass {
         deauthenticate();
     }
 
+    @Test
+    public void testTerminateDF() {
+        // the master file of the Microsoft profile (8C 03 03 30 30) has no rule
+        // for the termination: nobody can do it
+        execute("00 E6 00 00", 0x6982);
+        authenticatePin();
+        execute("00 E6 00 00", 0x6982);
+        deauthenticate();
+        authenticateGeneral();
+        execute("00 E6 00 00", 0x6982);
+        deauthenticate();
+        // the application is still operational
+        authenticatePin();
+        execute("00E000000E620C8201398302A0208C03033000");
+    }
+
     public void createKeyFile(int fileId, String acl) {
         byte[] bacl = DatatypeConverter.parseHexBinary(acl.replaceAll("\\s",""));
 
