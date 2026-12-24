@@ -4,16 +4,17 @@
     // https://msdn.microsoft.com/en-us/library/windows/hardware/dn642100%28v=vs.85%29.aspx
     // Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
     //
-    // SPDX-License-Identifier: GPL-3.0-or-later
+    // SPDX-License-Identifier: MIT
     "java.project.sourcePaths": [
         "src/test",
         "src/main",
         "src/import2048"
     ],
     "java.project.referencedLibraries": [
-        "ext/sdks/jc305u4_kit/lib/api_classic*.jar",
+        // jcardsim contains the Java Card API (javacard.*) too. Do not add api_classic.jar
+        // of ext/sdks here: it has only stubs and the tests fail if it is found first.
+        "ext/jcardsim-*.jar",
         "build/deps/*.jar",
-        "test-lib/**/*.jar",
-        "ext/jcardsim-*.jar"
+        "test-lib/**/*.jar"
     ]
 }

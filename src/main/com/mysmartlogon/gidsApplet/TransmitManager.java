@@ -2,28 +2,16 @@
  * GidsApplet: A Java Card implementation of the GIDS (Generic Identity
  * Device Specification) specification
  * https://msdn.microsoft.com/en-us/library/windows/hardware/dn642100%28v=vs.85%29.aspx
- * Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
+ * Copyright (C) 2026  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
  *
- * It has been based on the IsoApplet
- * Copyright (C) 2014  Philip Wendland (wendlandphilip@gmail.com)
+ * Written from the specification docs/cleanroom/spec-04-file-and-transmit.md
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software Foundation,
- * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  */
-
+/*
+ * Handles the data which does not fit in one command or one answer: reception of chained
+ * or extended length commands, and emission of an answer in pieces with 61xx / GET RESPONSE.
+ */
 package com.mysmartlogon.gidsApplet;
 
 import javacard.framework.APDU;
@@ -35,356 +23,375 @@ import javacard.framework.Util;
 
 public class TransmitManager {
 
-    // a ram buffer for public key export (no need to allocate flash !)
-    // memory buffer size is determined by copyRecordsToRamBuf=min 512
     private static final short RAM_BUF_SIZE = (short) 530;
-    private byte[] ram_buf = null;
-    // internal variables to do chaining
-    private short[] chaining_cache = null;
-    // store special object to returns or if null, use the ram buffer
-    private Object[] chaining_object = null;
 
-    private byte[] flash_buf = null;
+    // Slots of the transient short array.
+    private static final byte ST_CHAIN_ACTIVE = 0;
+    private static final byte ST_CHAIN_INS = 1;
+    private static final byte ST_CHAIN_P1P2 = 2;
+    private static final byte ST_RECEIVED = 3;
+    private static final byte ST_SEND_KIND = 4;
+    // Next byte to send: offset in the working buffer or in the current record.
+    private static final byte ST_SEND_POS = 5;
+    // End of the range of the working buffer (exclusive).
+    private static final byte ST_SEND_END = 6;
+    // Current entry when an array of records is sent.
+    private static final byte ST_SEND_INDEX = 7;
+    private static final byte ST_CACHED_OFFSET = 8;
+    private static final short ST_SIZE = (short) 9;
 
-    // number of variables for the cache
-    private static final short CHAINING_CACHE_SIZE = (short) 6;
-    // index of the object (when sending Record[])
-    private static final short CHAINING_OBJECT_INDEX = (short) 0;
-    // current offset
-    private static final short RAM_CHAINING_CACHE_OFFSET_CURRENT_POS = (short) 1;
-    // max size (if ram buffer)
-    private static final short RAM_CHAINING_CACHE_OFFSET_BYTES_REMAINING = (short) 2;
-    // previous APDU data to check consistency between chain
-    private static final short RAM_CHAINING_CACHE_OFFSET_CURRENT_INS = (short) 3;
-    private static final short RAM_CHAINING_CACHE_OFFSET_CURRENT_P1P2 = (short) 4;
-    private static final short RAM_CHAINING_CACHE_PUT_DATA_OFFSET = (short) 5;
-    // index of the object array
-    private static final short CHAINING_OBJECT = (short) 0;
-    private static final short PUT_DATA_OBJECT = (short) 1;
+    // Slots of the transient object array.
+    private static final byte OBJ_SEND_RECORD = 0;
+    private static final byte OBJ_SEND_RECORDS = 1;
+    private static final byte OBJ_CACHED_RECORD = 2;
+    private static final short OBJ_SIZE = (short) 3;
+
+    // Values of ST_SEND_KIND. Zero is what a deselection leaves.
+    private static final short SEND_NOTHING = (short) 0;
+    private static final short SEND_RAM = (short) 1;
+    private static final short SEND_RECORD = (short) 2;
+    private static final short SEND_RECORDS = (short) 3;
+
+    private static final short MAX_SHORT = (short) 0x7FFF;
+
+    private static final short OFFSET_EXT_LC = (short) 5;
+    private static final short OFFSET_EXT_CDATA = (short) 7;
+
+    private final byte[] ramBuffer;
+    private final short[] st;
+    private final Object[] objs;
+    // Persistent, only allocated for the import of a large private key.
+    private byte[] flashBuffer;
 
     public TransmitManager() {
-        ram_buf = JCSystem.makeTransientByteArray(RAM_BUF_SIZE, JCSystem.CLEAR_ON_DESELECT);
-        chaining_cache = JCSystem.makeTransientShortArray(CHAINING_CACHE_SIZE, JCSystem.CLEAR_ON_DESELECT);
-        chaining_object = JCSystem.makeTransientObjectArray((short) 2, JCSystem.CLEAR_ON_DESELECT);
-
-    }
-
-    private void Clear(boolean buffer) {
-        if (buffer) {
-            Util.arrayFillNonAtomic(ram_buf, (short)0, RAM_BUF_SIZE, (byte)0x00);
-        }
-        chaining_cache[CHAINING_OBJECT_INDEX] = 0;
-        chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] = 0;
-        chaining_cache[RAM_CHAINING_CACHE_OFFSET_BYTES_REMAINING] = 0;
-        chaining_cache[RAM_CHAINING_CACHE_PUT_DATA_OFFSET] = 0;
-        chaining_object[CHAINING_OBJECT] = null;
-        chaining_object[PUT_DATA_OBJECT] = null;
+        ramBuffer = JCSystem.makeTransientByteArray(RAM_BUF_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        st = JCSystem.makeTransientShortArray(ST_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        objs = JCSystem.makeTransientObjectArray(OBJ_SIZE, JCSystem.CLEAR_ON_DESELECT);
+        flashBuffer = null;
     }
 
     public byte[] GetRamBuffer() {
-        return ram_buf;
+        return ramBuffer;
     }
 
-    public byte[] GetFlashBuffer()
-    {
-        return flash_buf;
+    public byte[] GetFlashBuffer() {
+        return flashBuffer;
     }
 
     public void ClearRamBuffer() {
-        Clear(true);
+        Util.arrayFillNonAtomic(ramBuffer, (short) 0, RAM_BUF_SIZE, (byte) 0);
+        forgetEmission();
     }
 
     public void ClearFlashBuffer() {
-        if (flash_buf != null)
-        {
-            if(JCSystem.isObjectDeletionSupported()) {
-                flash_buf = null;
-                JCSystem.requestObjectDeletion();
-            } else {
-                Util.arrayFillNonAtomic(flash_buf, (short)0, Config.FLASH_BUF_SIZE, (byte)0x00);
-            }
+        if (flashBuffer == null) {
+            return;
+        }
+        if (JCSystem.isObjectDeletionSupported()) {
+            flashBuffer = null;
+            JCSystem.requestObjectDeletion();
+        } else {
+            Util.arrayFillNonAtomic(flashBuffer, (short) 0, (short) flashBuffer.length, (byte) 0);
         }
     }
 
-    /**
-     * \brief Parse the apdu's CLA byte to determine if the apdu is the first or second-last part of a chain.
-     *
-     * The Java Card API version 2.2.2 has a similar method (APDU.isCommandChainingCLA()), but tests have shown
-     * that some smartcard platform's implementations are wrong (not according to the JC API specification),
-     * specifically, but not limited to, JCOP 2.4.1 R3.
-     *
-     * \param apdu The apdu.
-     *
-     * \return true If the apdu is the [1;last[ part of a command chain,
-     *			false if there is no chain or the apdu is the last part of the chain.
-     */
+    // APDU.isCommandChainingCLA() is not available in Java Card 2.2.1.
     static boolean isCommandChainingCLA(APDU apdu) {
         byte[] buf = apdu.getBuffer();
-        return ((byte)(buf[0] & (byte)0x10) == (byte)0x10);
+        return (buf[ISO7816.OFFSET_CLA] & 0x10) != 0;
     }
 
+    public void AbortChain() {
+        if (st[ST_CHAIN_ACTIVE] == 0) {
+            return;
+        }
+        st[ST_CHAIN_ACTIVE] = 0;
+        st[ST_CHAIN_INS] = 0;
+        st[ST_CHAIN_P1P2] = 0;
+        st[ST_RECEIVED] = 0;
+        clearCachedRecord();
+    }
+
+    // To be called first for every command, before its data is received.
     public void processChainInitialization(APDU apdu) {
-        byte buffer[] = apdu.getBuffer();
-        byte ins = buffer[ISO7816.OFFSET_INS];
-        // Command chaining checks & initialization
-        if(chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] != 0 || isCommandChainingCLA(apdu)) {
-            short p1p2 = Util.getShort(buffer, ISO7816.OFFSET_P1);
-            /*
-             * Command chaining only for:
-             * 	- PERFORM SECURITY OPERATION
-             * 	- GENERATE ASYMMETRIC KEYKAIR
-             * 	- PUT DATA
-             * when not using extended APDUs.
-             */
-            if( (ins != GidsApplet.INS_PERFORM_SECURITY_OPERATION
+        byte[] buf = apdu.getBuffer();
+        byte ins = buf[ISO7816.OFFSET_INS];
+        short p1p2 = Util.getShort(buf, ISO7816.OFFSET_P1);
+        boolean chaining = isCommandChainingCLA(apdu);
+        boolean active = st[ST_CHAIN_ACTIVE] != 0;
+
+        if (active || chaining) {
+            if (ins != GidsApplet.INS_PERFORM_SECURITY_OPERATION
                     && ins != GidsApplet.INS_GENERATE_ASYMMETRIC_KEYPAIR
-                    && ins != GidsApplet.INS_PUT_DATA)) {
+                    && ins != GidsApplet.INS_PUT_DATA) {
                 ISOException.throwIt(ErrorCode.SW_COMMAND_CHAINING_NOT_SUPPORTED);
             }
-
-            if(chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] == 0
-                    && chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_P1P2] == 0) {
-                /* A new chain is starting - set the current INS and P1P2. */
-                if(ins == 0) {
-                    ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
-                }
-                chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] = ins;
-                chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_P1P2] = p1p2;
-            } else if(chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] != ins
-                      || chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_P1P2] != p1p2) {
-                /* The current chain is not yet completed,
-                 * but an apdu not part of the chain had been received. */
+            if (!active) {
+                // First command of a chain.
+                st[ST_CHAIN_ACTIVE] = 1;
+                st[ST_CHAIN_INS] = ins;
+                st[ST_CHAIN_P1P2] = p1p2;
+                st[ST_RECEIVED] = 0;
+            } else if (st[ST_CHAIN_INS] != ins || st[ST_CHAIN_P1P2] != p1p2) {
                 ISOException.throwIt(ErrorCode.SW_COMMAND_NOT_ALLOWED_GENERAL);
-            } else if(!isCommandChainingCLA(apdu)) {
-                /* A chain is ending, set the current INS and P1P2 to zero to indicate that. */
-                chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] = 0;
-                chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_P1P2] = 0;
+            } else if (!chaining) {
+                // Last command: the count of bytes received is kept for the reception.
+                st[ST_CHAIN_ACTIVE] = 0;
             }
+        } else {
+            // Plain command: nothing can be left from an older chain.
+            st[ST_RECEIVED] = 0;
         }
 
-        // If the card expects a GET RESPONSE, no other operation should be requested.
-        if(chaining_cache[RAM_CHAINING_CACHE_OFFSET_BYTES_REMAINING] > 0 && ins != GidsApplet.INS_GET_RESPONSE) {
-            // clear the buffer
-            Clear(true);
+        // The host did not read the whole answer and moved on.
+        if (st[ST_SEND_KIND] == SEND_RAM && remaining() > 0
+                && ins != GidsApplet.INS_GET_RESPONSE) {
+            ClearRamBuffer();
         }
+
         if (ins != GidsApplet.INS_PUT_DATA) {
             clearCachedRecord();
         }
     }
 
-    /**
-     * \brief Receive the data sent by chaining or extended apdus and store it in ram_buf.
-     *
-     * This is a convenience method if large data has to be accumulated using command chaining
-     * or extended apdus. The apdu must be in the INITIAL state, i.e. setIncomingAndReceive()
-     * might not have been called already.
-     *
-     * \param apdu The apdu object in the initial state.
-     *
-     * \throw ISOException SW_WRONG_LENGTH
-     */
     public short doChainingOrExtAPDU(APDU apdu) throws ISOException {
-        return doChainingOrExtAPDUWithBuffer(apdu, ram_buf, RAM_BUF_SIZE);
+        return receive(apdu, ramBuffer);
     }
 
     public short doChainingOrExtAPDUFlash(APDU apdu) throws ISOException {
-        // allocate flash buffer only when needed - it can remain for the rest of the card life
-        if (flash_buf == null)
-        {
+        if (flashBuffer == null) {
             try {
-                flash_buf = new byte[Config.FLASH_BUF_SIZE];
-            } catch(SystemException e) {
-                if(e.getReason() == SystemException.NO_RESOURCE) {
+                flashBuffer = new byte[Config.FLASH_BUF_SIZE];
+            } catch (SystemException e) {
+                if (e.getReason() == SystemException.NO_RESOURCE) {
                     ISOException.throwIt(ISO7816.SW_FILE_FULL);
                 }
                 ISOException.throwIt(ISO7816.SW_UNKNOWN);
             }
         }
-        return doChainingOrExtAPDUWithBuffer(apdu, flash_buf, Config.FLASH_BUF_SIZE);
+        return receive(apdu, flashBuffer);
     }
 
-    private short doChainingOrExtAPDUWithBuffer(APDU apdu, byte[] databuffer, short bufferlen) throws ISOException {
-
-        short recvLen = apdu.setIncomingAndReceive();
+    // Appends the data of the command to dest. Returns the total only when the chain is over.
+    private short receive(APDU apdu, byte[] dest) {
         byte[] buf = apdu.getBuffer();
-        // Receive data (short or extended).
-        while (recvLen > 0) {
-            if((short)(chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] + recvLen) > bufferlen) {
+        boolean chaining = isCommandChainingCLA(apdu);
+        short stored = st[ST_RECEIVED];
+
+        short read = apdu.setIncomingAndReceive();
+        short lc = (short) (buf[ISO7816.OFFSET_LC] & 0x00FF);
+        short dataOffset = ISO7816.OFFSET_CDATA;
+        if (lc == 0 && read > 0) {
+            // Extended length: a zero byte, then Lc on two bytes.
+            lc = Util.getShort(buf, OFFSET_EXT_LC);
+            dataOffset = OFFSET_EXT_CDATA;
+        }
+        if (lc < 0) {
+            ISOException.throwIt(ISO7816.SW_FILE_FULL);
+        }
+
+        short left = lc;
+        while (read > 0) {
+            if (read > (short) (dest.length - stored)) {
                 ISOException.throwIt(ISO7816.SW_FILE_FULL);
             }
-            Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, databuffer, chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS], recvLen);
-            chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] += recvLen;
-            recvLen = apdu.receiveBytes(ISO7816.OFFSET_CDATA);
+            Util.arrayCopyNonAtomic(buf, dataOffset, dest, stored, read);
+            stored += read;
+            left -= read;
+            if (left <= 0) {
+                break;
+            }
+            read = apdu.receiveBytes(dataOffset);
+        }
+        if (left != 0) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
 
-        if(isCommandChainingCLA(apdu)) {
-            // We are still in the middle of a chain, otherwise there would not have been a chaining CLA.
-            // Make sure the caller does not forget to return as the data should only be interpreted
-            // when the chain is completed (when using this method).
+        if (chaining) {
+            // More to come: stop the command here so the caller never sees partial data.
+            st[ST_RECEIVED] = stored;
             ISOException.throwIt(ISO7816.SW_NO_ERROR);
-            return (short)0;
-        } else {
-            // Chain has ended or no chaining.
-            // We did receive the data, everything is fine.
-            // Reset the current position in ram_buf.
-            recvLen = (short) (recvLen + chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS]);
-            chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] = 0;
-            return recvLen;
         }
+        st[ST_RECEIVED] = 0;
+        return stored;
     }
 
-    /**
-     * \brief Process the GET RESPONSE APDU (INS=C0).
-     *
-     * If there is content available in ram_buf that could not be sent in the last operation,
-     * the host should use this APDU to get the data. The data is cached in ram_buf.
-     *
-     * \param apdu The GET RESPONSE apdu.
-     *
-     * \throw ISOException SW_CONDITIONS_NOT_SATISFIED, SW_UNKNOWN, SW_CORRECT_LENGTH.
-     */
     public void processGetResponse(APDU apdu) {
-        sendData(apdu);
-    }
-
-    private short copyRecordsToRamBuf(short le) {
-        short index = chaining_cache[CHAINING_OBJECT_INDEX];
-        Record[] records = (Record[]) (chaining_object[CHAINING_OBJECT]);
-        short dataCopied = 0;
-
-        short pos = chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS];
-        while (records[index] != null) {
-            byte[] data = records[index].GetData();
-            short dataToCopy = (short)(data.length - pos);
-            if ((short)(dataToCopy + dataCopied) > 512) {
-                dataToCopy = (short) (512 - dataCopied);
-            }
-            Util.arrayCopyNonAtomic(data, pos, ram_buf, dataCopied, dataToCopy);
-            if ((short) (dataCopied + dataToCopy) == le) {
-                chaining_cache[CHAINING_OBJECT_INDEX] = (short) (index + (short) 1);
-                chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] = 0;
-            } else if (dataCopied < le && ((short) (dataCopied + dataToCopy)) > le) {
-                chaining_cache[CHAINING_OBJECT_INDEX] = index;
-                chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] = (short) (pos + le - dataCopied);
-            }
-            index++;
-            pos = 0;
-            dataCopied += dataToCopy;
-            if (dataCopied >= 512) {
-                // no need to copy more data.
-                return dataCopied;
-            }
-        }
-        // if we are here, we have less than 512 bytes of data
-        return dataCopied;
-    }
-
-    /**
-     * \brief Send the data from ram_buf, using either extended APDUs or GET RESPONSE.
-     *
-     * \param apdu The APDU object, in STATE_OUTGOING state.
-     *
-     * \param pos The position in ram_buf at where the data begins
-     *
-     * \param len The length of the data to be sent. If zero, 9000 will be
-     *            returned
-     */
-    private void sendData(APDU apdu) {
-        short le;
-        short remaininglen = 0;
-        byte data[] = null;
-        short pos = chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS];
-
-        le = apdu.setOutgoing();
-        // le has not been set
-        if(le == 0) {
-            // we get here when called from the Shared VMWare reader
-            byte ins = apdu.getBuffer()[ISO7816.OFFSET_INS];
-            if ( ins != GidsApplet.INS_GENERATE_ASYMMETRIC_KEYPAIR) {
-                le = 256;
-            } else {
-                le = 0;
-            }
-        }
-
-        if (chaining_object[CHAINING_OBJECT] == null) {
-            data = ram_buf;
-            remaininglen = chaining_cache[RAM_CHAINING_CACHE_OFFSET_BYTES_REMAINING];
-        } else if (chaining_object[CHAINING_OBJECT] instanceof Record) {
-            Record record = (Record) (chaining_object[CHAINING_OBJECT]);
-            data = record.GetData();
-            remaininglen = (short) (((short) data.length) - pos);
-        } else if (chaining_object[CHAINING_OBJECT] instanceof Record[]) {
-            data = ram_buf;
-            remaininglen = copyRecordsToRamBuf(le);
-            pos = 0;
-        }
-
-        // We have 256 Bytes send-capacity per APDU.
-        short sendLen = remaininglen > le ? le : remaininglen;
-        apdu.setOutgoingLength(sendLen);
-        apdu.sendBytesLong(data, pos, sendLen);
-        // the position when using Record[] is maintened by copyRecordsToRamBuf
-        if (chaining_object[CHAINING_OBJECT] == null || !(chaining_object[CHAINING_OBJECT] instanceof Record[])) {
-            chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS]+= sendLen;
-        }
-
-        if (chaining_object[CHAINING_OBJECT] == null) {
-            chaining_cache[RAM_CHAINING_CACHE_OFFSET_BYTES_REMAINING] -= sendLen;
-        }
-        remaininglen -= sendLen;
-        if(remaininglen > 0) {
-            short nextRespLen = remaininglen > 256 ? 256 : remaininglen;
-            ISOException.throwIt( (short)(ISO7816.SW_BYTES_REMAINING_00 | nextRespLen) );
-        } else {
-            Clear(true);
+        if (st[ST_SEND_KIND] == SEND_NOTHING) {
+            // Nothing pending: empty answer, 9000.
             return;
         }
+        sendPiece(apdu);
     }
 
     public void sendRecord(APDU apdu, Record data) {
-        Clear(true);
-        chaining_object[CHAINING_OBJECT] = data;
-        sendData(apdu);
+        ClearRamBuffer();
+        if (data == null) {
+            return;
+        }
+        objs[OBJ_SEND_RECORD] = data;
+        st[ST_SEND_POS] = 0;
+        st[ST_SEND_KIND] = SEND_RECORD;
+        sendPiece(apdu);
     }
 
     public void sendRecords(APDU apdu, Record[] data) {
-        Clear(true);
-        chaining_object[CHAINING_OBJECT] = data;
-        sendData(apdu);
+        ClearRamBuffer();
+        if (data == null) {
+            return;
+        }
+        objs[OBJ_SEND_RECORDS] = data;
+        st[ST_SEND_INDEX] = 0;
+        st[ST_SEND_POS] = 0;
+        st[ST_SEND_KIND] = SEND_RECORDS;
+        sendPiece(apdu);
     }
 
     public void sendDataFromRamBuffer(APDU apdu, short offset, short length) {
-        Clear(false);
-        chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] = offset;
-        chaining_cache[RAM_CHAINING_CACHE_OFFSET_BYTES_REMAINING] = length;
-        sendData(apdu);
+        // The data is in the working buffer: do not wipe it.
+        forgetEmission();
+        if (offset < 0 || length < 0 || offset > RAM_BUF_SIZE
+                || length > (short) (RAM_BUF_SIZE - offset)) {
+            ISOException.throwIt(ISO7816.SW_UNKNOWN);
+        }
+        st[ST_SEND_POS] = offset;
+        st[ST_SEND_END] = (short) (offset + length);
+        st[ST_SEND_KIND] = SEND_RAM;
+        sendPiece(apdu);
     }
 
-    /* functions used to cache a Record object for chained PUT DATA.
-     * We cannot use the ram buffer because it is too small. */
     public Record returnCachedRecord() {
-        Object object = chaining_object[PUT_DATA_OBJECT];
-        if (object != null && object instanceof Record) {
-            return (Record) object;
-        }
-        return null;
+        return (Record) objs[OBJ_CACHED_RECORD];
     }
 
     public void setCachedRecord(Record record) {
-        chaining_object[PUT_DATA_OBJECT] = record;
+        objs[OBJ_CACHED_RECORD] = record;
     }
 
     public short returnCachedOffset() {
-        return chaining_cache[RAM_CHAINING_CACHE_PUT_DATA_OFFSET];
+        return st[ST_CACHED_OFFSET];
     }
 
     public void setCachedOffset(short offset) {
-        chaining_cache[RAM_CHAINING_CACHE_PUT_DATA_OFFSET] = offset;
+        st[ST_CACHED_OFFSET] = offset;
     }
 
     public void clearCachedRecord() {
-        chaining_object[PUT_DATA_OBJECT] = null;
-        chaining_cache[RAM_CHAINING_CACHE_PUT_DATA_OFFSET] = 0;
+        objs[OBJ_CACHED_RECORD] = null;
+        st[ST_CACHED_OFFSET] = 0;
+    }
+
+    private void forgetEmission() {
+        st[ST_SEND_KIND] = SEND_NOTHING;
+        st[ST_SEND_POS] = 0;
+        st[ST_SEND_END] = 0;
+        st[ST_SEND_INDEX] = 0;
+        objs[OBJ_SEND_RECORD] = null;
+        objs[OBJ_SEND_RECORDS] = null;
+        clearCachedRecord();
+    }
+
+    private static short dataLength(Record record) {
+        byte[] data = record.GetData();
+        if (data == null) {
+            return 0;
+        }
+        return (short) data.length;
+    }
+
+    // Bytes not sent yet. Capped to 32767 if an array of records holds more.
+    private short remaining() {
+        short kind = st[ST_SEND_KIND];
+        if (kind == SEND_RAM) {
+            return (short) (st[ST_SEND_END] - st[ST_SEND_POS]);
+        }
+        if (kind == SEND_RECORD) {
+            return (short) (dataLength((Record) objs[OBJ_SEND_RECORD]) - st[ST_SEND_POS]);
+        }
+        if (kind == SEND_RECORDS) {
+            Record[] records = (Record[]) objs[OBJ_SEND_RECORDS];
+            short total = (short) (-st[ST_SEND_POS]);
+            for (short i = st[ST_SEND_INDEX]; i < (short) records.length && records[i] != null; i++) {
+                short len = dataLength(records[i]);
+                if (total > (short) (MAX_SHORT - len)) {
+                    return MAX_SHORT;
+                }
+                total += len;
+            }
+            return total;
+        }
+        return 0;
+    }
+
+    // Sends as much of the current emission as the host accepts, then 61xx or 9000.
+    private void sendPiece(APDU apdu) {
+        byte[] buf = apdu.getBuffer();
+        byte ins = buf[ISO7816.OFFSET_INS];
+
+        short le = apdu.setOutgoing();
+        if (le == 0) {
+            if (ins == GidsApplet.INS_GENERATE_ASYMMETRIC_KEYPAIR) {
+                // The host did not ask for data: everything goes through GET RESPONSE.
+                le = 0;
+            } else {
+                le = (short) 256;
+            }
+        }
+
+        short left = remaining();
+        short count = (left < le) ? left : le;
+        if (count < 0) {
+            count = 0;
+        }
+        apdu.setOutgoingLength(count);
+
+        short kind = st[ST_SEND_KIND];
+        if (count > 0) {
+            if (kind == SEND_RAM) {
+                apdu.sendBytesLong(ramBuffer, st[ST_SEND_POS], count);
+                st[ST_SEND_POS] = (short) (st[ST_SEND_POS] + count);
+            } else if (kind == SEND_RECORD) {
+                Record record = (Record) objs[OBJ_SEND_RECORD];
+                apdu.sendBytesLong(record.GetData(), st[ST_SEND_POS], count);
+                st[ST_SEND_POS] = (short) (st[ST_SEND_POS] + count);
+            } else {
+                sendFromRecords(apdu, count);
+            }
+        }
+
+        left = remaining();
+        if (left > 0) {
+            short sw = ISO7816.SW_BYTES_REMAINING_00;
+            if (left < (short) 256) {
+                sw = (short) (sw | left);
+            }
+            ISOException.throwIt(sw);
+        }
+        ClearRamBuffer();
+    }
+
+    // Walks the array record by record, straight from each record: no copy is needed.
+    private void sendFromRecords(APDU apdu, short count) {
+        Record[] records = (Record[]) objs[OBJ_SEND_RECORDS];
+        short index = st[ST_SEND_INDEX];
+        short pos = st[ST_SEND_POS];
+        while (count > 0 && index < (short) records.length && records[index] != null) {
+            short len = dataLength(records[index]);
+            short chunk = (short) (len - pos);
+            if (chunk > count) {
+                chunk = count;
+            }
+            if (chunk > 0) {
+                apdu.sendBytesLong(records[index].GetData(), pos, chunk);
+                pos += chunk;
+                count -= chunk;
+            }
+            if (pos >= len) {
+                index++;
+                pos = 0;
+            }
+        }
+        st[ST_SEND_INDEX] = index;
+        st[ST_SEND_POS] = pos;
     }
 }

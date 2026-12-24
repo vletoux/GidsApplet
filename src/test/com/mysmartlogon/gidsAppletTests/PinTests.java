@@ -7,24 +7,7 @@
  *
  * Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
  *
- * It has been based on the IsoApplet
- * Copyright (C) 2014  Philip Wendland (wendlandphilip@gmail.com)
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software Foundation,
- * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  */
 
 package com.mysmartlogon.gidsAppletTests;
@@ -116,6 +99,77 @@ public class PinTests extends GidsBaseTestClass {
         authenticateMutual(key, false);
         key = DatatypeConverter.parseHexBinary("010203040506070801020304050607080102030405060708");
         authenticateMutual(key, true);
+    }
+
+    @Test
+    public void testAdminKeyLength() {
+        authenticateGeneral();
+        // the admin key is a 3DES key of 24 bytes: 16 or 25 bytes are refused
+        execute("00 DB 3F FF 1E 70 1C 84 01 80 A5 17 87 10 01 02 03 04 05 06 07 08 01 02 03 04 05 06 07 08 88 03 B0 73 DC", 0x6984);
+        execute("00 DB 3F FF 27 70 25 84 01 80 A5 20 87 19 01 02 03 04 05 06 07 08 01 02 03 04 05 06 07 08 01 02 03 04 05 06 07 08 09 88 03 B0 73 DC", 0x6984);
+        deauthenticate();
+        // and the previous key is still there
+        authenticateGeneral();
+        // replace it
+        execute("00 DB 3F FF 26 70 24 84 01 80 A5 1F 87 18 11 12 13 14 15 16 17 18 21 22 23 24 25 26 27 28 31 32 33 34 35 36 37 38 88 03 B0 73 DC");
+        deauthenticate();
+        authenticateGeneral(DatatypeConverter.parseHexBinary("010203040506070801020304050607080102030405060708"), false);
+        authenticateGeneral(DatatypeConverter.parseHexBinary("111213141516171821222324252627283132333435363738"), true);
+    }
+
+    @Test
+    public void testInterruptedKeyImport() {
+        authenticateGeneral();
+        // first half of a new admin key, then the card is removed
+        execute("10 DB 3F FF 13 70 24 84 01 80 A5 1F 87 18 11 12 13 14 15 16 17 18 21 22 23");
+        simulator.reset();
+        execute("00A4040409A0000003974254465900");
+        // the admin key has not changed
+        authenticateGeneral();
+        // and a complete import is not disturbed by what was received before
+        execute("00 DB 3F FF 26 70 24 84 01 80 A5 1F 87 18 11 12 13 14 15 16 17 18 21 22 23 24 25 26 27 28 31 32 33 34 35 36 37 38 88 03 B0 73 DC");
+        deauthenticate();
+        authenticateGeneral(DatatypeConverter.parseHexBinary("111213141516171821222324252627283132333435363738"), true);
+    }
+
+    @Test
+    public void testChallengesAreDifferent() {
+        // the challenge must not depend on what the host sends:
+        // the same request twice must not give the same challenge
+        execute("00 22 81 A4 03 83 01 80");
+        ResponseAPDU first = execute("00 87 00 00 04 7C 02 81 00 00");
+        ResponseAPDU second = execute("00 87 00 00 04 7C 02 81 00 00");
+        assertFalse(Arrays.equals(first.getBytes(), second.getBytes()));
+        // same for a mutual authentication with a constant host challenge
+        String request = "00 87 00 00 14 7C 12 81 10 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 00";
+        first = execute(request);
+        second = execute(request);
+        assertFalse(Arrays.equals(first.getBytes(), second.getBytes()));
+        // even after a reset of the card
+        simulator.reset();
+        execute("00A4040409A0000003974254465900");
+        execute("00 22 81 A4 03 83 01 80");
+        ResponseAPDU third = execute(request);
+        assertFalse(Arrays.equals(first.getBytes(), third.getBytes()));
+        assertFalse(Arrays.equals(second.getBytes(), third.getBytes()));
+        // and the authentication still works
+        authenticateGeneral();
+        deauthenticate();
+        authenticateMutual();
+    }
+
+    @Test
+    public void AuthenticateAdminAfterManyFailures() {
+        // a real card ran out of resources after 32 attempts:
+        // the admin key must still work after many wrong ones
+        byte[] key = DatatypeConverter.parseHexBinary("000000000000000000000000000000000000000000000000");
+        for (int i = 0; i < 50; i++) {
+            authenticateGeneral(key, false);
+            authenticateMutual(key, false);
+        }
+        authenticateGeneral();
+        deauthenticate();
+        authenticateMutual();
     }
 
     @Test

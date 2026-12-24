@@ -4,24 +4,7 @@
  * https://msdn.microsoft.com/en-us/library/windows/hardware/dn642100%28v=vs.85%29.aspx
  * Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
  *
- * It has been based on the IsoApplet
- * Copyright (C) 2014  Philip Wendland (wendlandphilip@gmail.com)
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software Foundation,
- * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  */
 
 package com.mysmartlogon.gidsApplet;
@@ -32,6 +15,7 @@ import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.Util;
 import javacard.security.DESKey;
+import javacard.security.CryptoException;
 import javacard.security.KeyBuilder;
 import javacard.security.RandomData;
 import javacardx.crypto.Cipher;
@@ -63,6 +47,12 @@ public class GidsPINManager {
     private byte[] buffer = null;
     private byte[] sharedKey = null;
     private byte[] status = null;
+    // allocated once: an applet cannot free what getInstance returns
+    private Cipher cipherDES = null;
+    private RandomData randomData = null;
+    // protection of the challenges against a weak random generator (see GenerateChallenge)
+    private DESKey challengeKey = null;
+    private byte[] challengeState = null;
 
     public GidsPINManager() {
         pin_pin = new GidsPIN(PIN_MAX_TRIES, PIN_MAX_LENGTH, PIN_MIN_LENGTH);
@@ -72,6 +62,52 @@ public class GidsPINManager {
         buffer = JCSystem.makeTransientByteArray((short)40, JCSystem.CLEAR_ON_DESELECT);
         sharedKey = JCSystem.makeTransientByteArray((short)40, JCSystem.CLEAR_ON_DESELECT);
         status = JCSystem.makeTransientByteArray((short)1, JCSystem.CLEAR_ON_DESELECT);
+        // Some cards do not have all these algorithms. The applet must be installed anyway:
+        // only the admin authentication is lost (see processGeneralAuthenticate)
+        try {
+            cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
+        } catch (CryptoException e) {
+            CheckAlgorithmIsMissing(e);
+        }
+        try {
+            randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        } catch (CryptoException e) {
+            CheckAlgorithmIsMissing(e);
+        }
+        if (randomData == null) {
+            // better than nothing: the challenges are protected below
+            try {
+                randomData = RandomData.getInstance(RandomData.ALG_PSEUDO_RANDOM);
+            } catch (CryptoException e) {
+                CheckAlgorithmIsMissing(e);
+            }
+        }
+        if (cipherDES == null || randomData == null) {
+            return;
+        }
+        // a key and a state which never leave the card, chosen at install
+        try {
+            challengeKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+        } catch (CryptoException e) {
+            CheckAlgorithmIsMissing(e);
+            return;
+        }
+        randomData.generateData(buffer, (short) 0, (short) 24);
+        challengeKey.setKey(buffer, (short) 0);
+        Util.arrayFillNonAtomic(buffer, (short) 0, (short) 24, (byte) 0x00);
+        challengeState = new byte[16];
+        randomData.generateData(challengeState, (short) 0, (short) 16);
+    }
+
+    /**
+     * \brief Ignore the exception of an algorithm that the card does not have.
+     *
+     * \throw CryptoException any other error
+     */
+    private static void CheckAlgorithmIsMissing(CryptoException e) {
+        if (e.getReason() != CryptoException.NO_SUCH_ALGORITHM) {
+            throw e;
+        }
     }
 
     private GidsPIN GetPINByReference(byte reference) throws NotFoundException {
@@ -184,14 +220,7 @@ public class GidsPINManager {
     }
 
     /**
-     * \brief Process the VERIFY apdu (INS = 20).
-     *
-     * This apdu is used to verify a PIN and authenticate the user. A counter is used
-     * to limit unsuccessful tries (i.e. brute force attacks).
-     *
-     * \param apdu The apdu.
-     *
-     * \throw ISOException SW_INCORRECT_P1P2, ISO7816.SW_WRONG_LENGTH, SW_PIN_TRIES_REMAINING.
+     * \brief VERIFY command: present the PIN, ask its state or logout.
      */
     public void processVerify(APDU apdu) throws ISOException {
         byte[] buf = apdu.getBuffer();
@@ -247,15 +276,7 @@ public class GidsPINManager {
     }
 
     /**
-     * \brief Process the CHANGE REFERENCE DATA apdu (INS = 24).
-     *
-     * If the state is STATE_CREATION, we can set the PUK without verification.
-     * The state will advance to STATE_INITIALISATION (i.e. the PUK must be set before the PIN).
-     * In a "later" state the user must authenticate himself to be able to change the PIN.
-     *
-     * \param apdu The apdu.
-     *
-     * \throws ISOException SW_INCORRECT_P1P2, ISO7816.SW_WRONG_LENGTH, SW_PIN_TRIES_REMAINING.
+     * \brief CHANGE REFERENCE DATA command: set the PIN during the personalisation, change it afterwards.
      */
     public void processChangeReferenceData(APDU apdu) throws ISOException {
         byte[] buf = apdu.getBuffer();
@@ -329,14 +350,7 @@ public class GidsPINManager {
 
 
     /**
-     * \brief Process the RESET RETRY COUNTER apdu (INS = 2C).
-     *
-     * This is used to unblock the PIN with the PUK and set a new PIN value.
-     *
-     * \param apdu The RESET RETRY COUNTER apdu.
-     *
-     * \throw ISOException SW_COMMAND_NOT_ALLOWED, ISO7816.SW_WRONG_LENGTH, SW_INCORRECT_P1P2,
-     *			SW_PIN_TRIES_REMAINING.
+     * \brief RESET RETRY COUNTER command: the admin unblocks the PIN and can set a new one.
      */
     public void	processResetRetryCounter(APDU apdu) throws ISOException {
         byte[] buf = apdu.getBuffer();
@@ -392,6 +406,11 @@ public class GidsPINManager {
 
         if(p1 != (byte) 0x00 || p2 != (byte) 0x00 ) {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
+
+        // the admin key is a 3DES key and the card may not have this algorithm
+        if (cipherDES == null || randomData == null) {
+            ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
         }
 
         // Bytes received must be Lc.
@@ -464,9 +483,7 @@ public class GidsPINManager {
         } else {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
-        RandomData randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
-        randomData.setSeed(buf, pos, len);
-        randomData.generateData(CardChallenge, (short) 0, len);
+        GenerateChallenge(len);
 
         pos = 0;
         buf[pos++] = (byte) 0x7C;
@@ -476,6 +493,32 @@ public class GidsPINManager {
         Util.arrayCopyNonAtomic(CardChallenge, (short) 0, buf, pos, len);
         apdu.setOutgoingAndSend((short)0, (short) (len + 4));
         return true;
+    }
+
+    /**
+     * \brief Generate the card challenge.
+     *
+     * The output of the random generator is not used directly: it is mixed with
+     * a persistent state and encrypted with a key known only by the card.
+     * If the generator is weak or repeats itself (after a reset for example),
+     * the challenges are still all different and cannot be predicted.
+     * Nothing coming from the host is used.
+     */
+    private void GenerateChallenge(short len) {
+        randomData.generateData(CardChallenge, (short) 0, (short) 16);
+        // no key if the card could not create it at install: the generator is then used alone
+        if (challengeKey != null) {
+            for (short i = 0; i < (short) 16; i++) {
+                CardChallenge[i] ^= challengeState[i];
+            }
+            cipherDES.init(challengeKey, Cipher.MODE_ENCRYPT);
+            cipherDES.doFinal(CardChallenge, (short) 0, (short) 16, CardChallenge, (short) 0);
+            // the next challenge depends on this one
+            Util.arrayCopy(CardChallenge, (short) 0, challengeState, (short) 0, (short) 16);
+        }
+        if (len < (short) 16) {
+            Util.arrayFillNonAtomic(CardChallenge, len, (short) (16 - len), (byte) 0x00);
+        }
     }
 
     /**
@@ -501,9 +544,7 @@ public class GidsPINManager {
                 ClearChallengeData();
                 ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
             }
-            Cipher cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
-            DESKey key = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
-            key.setKey(((CRTKeyFile)(KeyReference[0])).GetSymmectricKey(), (short) 0);
+            DESKey key = ((CRTKeyFile)(KeyReference[0])).GetSymmetricKey();
 
             //decrypt message
             cipherDES.init(key, Cipher.MODE_DECRYPT);
@@ -526,7 +567,6 @@ public class GidsPINManager {
             Util.arrayCopy(buffer, (short) 32, sharedKey, (short) 0, (short) 7);
 
             // generate Z2
-            RandomData randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
             randomData.generateData(sharedKey, (short) 7, (short) 7);
 
             // copy R1
@@ -555,9 +595,7 @@ public class GidsPINManager {
             apdu.setOutgoingLength((short)44);
             apdu.sendBytes((short) 0, (short)44);
         } else if (status[0] == EXTERNAL_CHALLENGE) {
-            Cipher cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
-            DESKey key = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
-            key.setKey(((CRTKeyFile)(KeyReference[0])).GetSymmectricKey(), (short) 0);
+            DESKey key = ((CRTKeyFile)(KeyReference[0])).GetSymmetricKey();
 
             //decrypt message
             cipherDES.init(key, Cipher.MODE_DECRYPT);

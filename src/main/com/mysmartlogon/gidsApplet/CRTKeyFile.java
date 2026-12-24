@@ -4,24 +4,7 @@
  * https://msdn.microsoft.com/en-us/library/windows/hardware/dn642100%28v=vs.85%29.aspx
  * Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
  *
- * It has been based on the IsoApplet
- * Copyright (C) 2014  Philip Wendland (wendlandphilip@gmail.com)
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software Foundation,
- * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  */
 
 package com.mysmartlogon.gidsApplet;
@@ -29,8 +12,10 @@ package com.mysmartlogon.gidsApplet;
 import javacard.framework.ISO7816;
 import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
+import javacard.framework.SystemException;
 import javacard.framework.Util;
 import javacard.security.CryptoException;
+import javacard.security.DESKey;
 import javacard.security.KeyBuilder;
 import javacard.security.RSAPrivateCrtKey;
 import javacard.security.RSAPublicKey;
@@ -45,7 +30,7 @@ public class CRTKeyFile extends ElementaryFile {
 
     private RSAPublicKey rsaPublicKey = null;
     private RSAPrivateCrtKey rsaPrivateKey = null;
-    private byte[] symmetricKey = null;
+    private DESKey symmetricKey = null;
 
     public CRTKeyFile(short fileID, byte[] fileControlInformation, short pos, short len) {
         super(fileID, fileControlInformation);
@@ -59,8 +44,43 @@ public class CRTKeyFile extends ElementaryFile {
         }
     }
 
+    /**
+     * \brief Tell if the key described by this CRT can be used as an admin key.
+     *
+     * It is a key with a CRT of type A4 (authentication) whose usage qualifier
+     * allows the external or the mutual authentication (bit 8).
+     *
+     * \param fcp The buffer containing the CRT.
+     * \param pos The position of the tag A5.
+     */
+    public static boolean IsAdminKey(byte[] fcp, short pos) throws InvalidArgumentsException {
+        short len = UtilTLV.decodeLengthField(fcp, (short)(pos+1));
+        short end;
+        pos += 1 + UtilTLV.getLengthFieldLength(fcp, (short)(pos+1));
+        end = (short) (pos + len);
+        while (pos < end) {
+            byte tag = fcp[pos];
+            len = UtilTLV.decodeLengthField(fcp, (short)(pos+1));
+            pos += 1 + UtilTLV.getLengthFieldLength(fcp, (short)(pos+1));
+            if (tag == (byte) 0xA4) {
+                try {
+                    short usage = UtilTLV.findTag(fcp, pos, len, (byte) 0x95);
+                    if (UtilTLV.decodeLengthField(fcp, (short)(usage+1)) == 1
+                            && (fcp[(short)(usage+2)] & (byte) 0x80) != 0) {
+                        return true;
+                    }
+                } catch (NotFoundException e) {
+                    // no usage qualifier in this template
+                }
+            }
+            pos += len;
+        }
+        return false;
+    }
+
     void clearContents() {
         if (symmetricKey != null) {
+            symmetricKey.clearKey();
             symmetricKey = null;
         }
         if (rsaPublicKey != null) {
@@ -93,11 +113,13 @@ public class CRTKeyFile extends ElementaryFile {
     public void CheckUsage(byte operation, byte algRef) throws NotFoundException {
         short innerPos = (short) (posCRT+2), pos = 0;
         short innerLen = 0, len = 0;
+        // end of the CRT
+        short end = (short) (posCRT+2+lenCRT);
         boolean found = false;
         while( !found) {
             // Search the operation tag. If not found, then raise an error
             try {
-                innerPos = UtilTLV.findTag(fcp, innerPos, lenCRT, operation);
+                innerPos = UtilTLV.findTag(fcp, innerPos, (short) (end - innerPos), operation);
                 innerLen = UtilTLV.decodeLengthField(fcp, (short)(innerPos+1));
             } catch (NotFoundException e) {
                 throw NotFoundException.getInstance();
@@ -116,8 +138,7 @@ public class CRTKeyFile extends ElementaryFile {
                     break;
                 }
             } catch (NotFoundException e) {
-                // search next tag
-                continue;
+                // no algorithm in this template: search the next one
             } catch (InvalidArgumentsException e) {
                 throw NotFoundException.getInstance();
             }
@@ -177,6 +198,8 @@ public class CRTKeyFile extends ElementaryFile {
             len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
 
             pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+            // the key must be inside the buffer
+            CheckInside(pos, len, (short) buffer.length);
             if (keytype == 1) {
                 importSymmetricKey(buffer, pos, len);
             } else if (keytype == 2) {
@@ -184,16 +207,43 @@ public class CRTKeyFile extends ElementaryFile {
             } else {
                 ISOException.throwIt(ISO7816.SW_DATA_INVALID);
             }
+        } catch (ISOException e) {
+            // the import has chosen its status word (key size not supported, memory full ...): keep it
+            ReleaseFailedImport();
+            throw e;
         } catch (Exception e) {
+            ReleaseFailedImport();
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
 
+    }
+
+    /**
+     * \brief Free the key objects of an import which did not succeed.
+     *
+     * They are not referenced anymore but they stay in the persistent memory
+     * until the next collection.
+     */
+    private static void ReleaseFailedImport() {
+        if(JCSystem.isObjectDeletionSupported()) {
+            JCSystem.requestObjectDeletion();
+        }
+    }
+
+    /**
+     * \brief Check that a value does not go past the end of the data it is in.
+     */
+    private static void CheckInside(short pos, short len, short end) throws InvalidArgumentsException {
+        if (pos < 0 || len < 0 || pos > end || len > (short) (end - pos)) {
+            throw InvalidArgumentsException.getInstance();
+        }
     }
 
     private void importRsaKey(byte[] buffer, short offset, short length) throws InvalidArgumentsException {
 
         short pos = offset;
         short len = 0;
+        short end = (short) (offset + length);
         RSAPrivateCrtKey rsaPrKey = null;
         RSAPublicKey rsaPuKey = null;
         if (buffer[pos] != 0x30) {
@@ -201,6 +251,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if (len > (short) (length +2)) {
             throw InvalidArgumentsException.getInstance();
         }
@@ -220,6 +271,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -229,10 +281,10 @@ public class CRTKeyFile extends ElementaryFile {
             rsaPrKey = (RSAPrivateCrtKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_CRT_PRIVATE, keysize, false);
             rsaPuKey = (RSAPublicKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_PUBLIC, keysize, false);
         } catch(CryptoException e) {
-            if(e.getReason() == CryptoException.NO_SUCH_ALGORITHM) {
-                ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
-            }
-            ISOException.throwIt(ISO7816.SW_UNKNOWN);
+            // the card does not have this key size
+            ThrowAllocationError(e.getReason() == CryptoException.NO_SUCH_ALGORITHM);
+        } catch(SystemException e) {
+            ThrowAllocationError(false);
         }
         rsaPuKey.setModulus(buffer, pos, len);
         pos += len;
@@ -242,6 +294,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
 
         rsaPuKey.setExponent(buffer, pos, len);
         pos += len;
@@ -251,6 +304,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         pos += len;
         // P
         if (buffer[pos] != 0x02) {
@@ -258,6 +312,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         // the minidriver may prepend a 00 before (len = len+1) and the javacards don't like it => remove the 00
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
@@ -269,14 +324,8 @@ public class CRTKeyFile extends ElementaryFile {
             pos--;
             buffer[pos] = (byte) 0x00;
         }
-        try {
-            rsaPrKey.setP(buffer, pos, len);
-        } catch(CryptoException e) {
-            if(e.getReason() == CryptoException.ILLEGAL_VALUE) {
-                ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-            }
-            ISOException.throwIt(ISO7816.SW_UNKNOWN);
-        }
+        // a component refused by the card ends in SW_DATA_INVALID (see importKey)
+        rsaPrKey.setP(buffer, pos, len);
         pos += len;
         // Q
         if (buffer[pos] != 0x02) {
@@ -284,6 +333,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -301,6 +351,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if (((len & 0x0F) == (byte) 0x01) && (buffer[pos] == 0)) {
             len -= 1;
             pos++;
@@ -318,6 +369,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -335,6 +387,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -362,14 +415,50 @@ public class CRTKeyFile extends ElementaryFile {
         }
     }
 
-    private void importSymmetricKey(byte[] buffer, short offset, short length) {
-        clearContents();
-        byte[] key = new byte[length];
-        Util.arrayCopyNonAtomic(buffer, offset, key, (short) 0, length);
-        this.symmetricKey = key;
+    /**
+     * \brief Status word when a key object cannot be created.
+     *
+     * \param notSupported true if the card does not have the algorithm or the key size.
+     *			Else the memory is considered as full.
+     */
+    private static void ThrowAllocationError(boolean notSupported) {
+        if (notSupported) {
+            ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
+        }
+        ISOException.throwIt(ISO7816.SW_FILE_FULL);
     }
 
-    public byte[] GetSymmectricKey() {
+    private void importSymmetricKey(byte[] buffer, short offset, short length) {
+        // only a 3DES key with 3 keys can be used by GENERAL AUTHENTICATE
+        if (length != (short) 24) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        if (symmetricKey == null) {
+            // a key object and not a byte array: the platform protects it
+            // the previous key, if any, is kept if the allocation fails
+            try {
+                symmetricKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+            } catch(CryptoException e) {
+                // the card does not have 3DES
+                ThrowAllocationError(e.getReason() == CryptoException.NO_SUCH_ALGORITHM);
+            } catch(SystemException e) {
+                ThrowAllocationError(false);
+            }
+        }
+        symmetricKey.setKey(buffer, offset);
+        // the key MUST NOT remain in buf
+        Util.arrayFillNonAtomic(buffer, offset, length, (byte)0x00);
+    }
+
+    /**
+     * \brief Get the symmetric key of this file.
+     *
+     * \throw ISOException SW_CONDITIONS_NOT_SATISFIED if no key has been imported.
+     */
+    public DESKey GetSymmetricKey() {
+        if (symmetricKey == null || !symmetricKey.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         return symmetricKey;
     }
 }

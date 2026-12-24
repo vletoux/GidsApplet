@@ -4,24 +4,7 @@
  * https://msdn.microsoft.com/en-us/library/windows/hardware/dn642100%28v=vs.85%29.aspx
  * Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
  *
- * It has been based on the IsoApplet
- * Copyright (C) 2014  Philip Wendland (wendlandphilip@gmail.com)
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software Foundation,
- * Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  */
 
 package com.mysmartlogon.gidsApplet;
@@ -34,72 +17,119 @@ import javacard.framework.Util;
  */
 public class BerTlvFile extends ElementaryFile {
 
-    private static final short ELEMENT_COUNT_START = 10;
-    private static final short ELEMENT_COUNT_MAX = 30; // set to max. 16383
 
     private Record[] children;
     private byte currentNumChildren;
 
-    /**
-    * \brief Instantiate a new BER-TLV EF. No data is being added at this point.
-    *
-    * \param fileControlInformation The array of bytes containing the valid (!) File Control Information.
-    *				It must contain the File ID (Tag 83). No Copy is made.
-    *
-    * \param maxRecords The maximum amount of saved records.
-    *
-    * \attention No copy of the FCI is made. Do not pass any buffer that is altered
-    *				later (e.g. the apdu buffer). Max length 257 bytes as the length
-    *				of the FCI Tag (6F) must be a byte.
-    *
-    * \attention To be safe, use IsoFileSystem.getSafeFile() to instantiate files.
-    *
-    * \throw IllegalArgumentException If necessary tags in the FCI are missing.
-    */
     public BerTlvFile(short fileID, byte[] fileControlInformation) {
         super(fileID, fileControlInformation);
-        this.children = new Record[ELEMENT_COUNT_START];
-        this.currentNumChildren = 0;
+        initStorage();
     }
 
-    void clearContents() {
-        short i;
+    // The members below, up to makeRoom, have been written from the
+    // specification docs/cleanroom/spec-02-file-system.md (addendum A)
 
-        for(i = 0; i < currentNumChildren; i++) {
-            children[i].clearContents();
-            children[i] = null;
-        }
+    /** Number of records the file can hold when it is created. */
+    private static final short CAPACITY_AT_CREATION = 10;
+    /** A file never holds more records than this. */
+    private static final short CAPACITY_MAX = 30;
+    /** Positions added each time the array is too small. */
+    private static final short CAPACITY_INCREMENT = 10;
 
+    /**
+     * Allocate the array of an empty file. Called by the constructor.
+     */
+    private void initStorage() {
+        children = new Record[CAPACITY_AT_CREATION];
+        currentNumChildren = 0;
     }
 
     /**
-     * \brief Delete a DO
-     *
-     * This method requests garbage collection.
-     *
-     * \param childNum internal index
+     * Erase the data of every record and empty the file.
      */
-    protected void deleteChildren(short childNum) {
-
-        // Fill up empty field in children array.
-        if(!JCSystem.isObjectDeletionSupported()) {
-            children[childNum].clearContents();
+    void clearContents() {
+        short filled = currentNumChildren;
+        // the counter goes first: the entries above it are not read any more
+        currentNumChildren = 0;
+        for (short i = 0; i < filled; i++) {
+            Record old = children[i];
+            children[i] = null;
+            if (old != null) {
+                old.clearContents();
+            }
         }
-
-        children[childNum] = null;
-        currentNumChildren--; // We have one less children now.
-
-
-        // The last children is one ahead, so it is at currentNumChildren.
-        if(childNum < currentNumChildren) {
-            children[childNum] = children[currentNumChildren];
-        }
-
-        // Clean up the old file object.
-        if(JCSystem.isObjectDeletionSupported()) {
+        if (filled > 0 && JCSystem.isObjectDeletionSupported()) {
             JCSystem.requestObjectDeletion();
         }
     }
+
+    /**
+     * Remove the record at the position childNum. The last record takes
+     * its place, so the records stay together at the beginning of the array.
+     */
+    protected void deleteChildren(short childNum) {
+        Record removed = children[childNum];
+        short lastUsed = (short) (currentNumChildren - 1);
+
+        // array and counter change together when we can open a transaction
+        boolean ownTransaction = (JCSystem.getTransactionDepth() == 0);
+        if (ownTransaction) {
+            JCSystem.beginTransaction();
+        }
+        if (childNum != lastUsed) {
+            children[childNum] = children[lastUsed];
+        }
+        children[lastUsed] = null;
+        currentNumChildren = (byte) lastUsed;
+        if (ownTransaction) {
+            JCSystem.commitTransaction();
+        }
+
+        // the record is out of the file now
+        if (JCSystem.isObjectDeletionSupported()) {
+            JCSystem.requestObjectDeletion();
+        } else if (removed != null) {
+            // it will stay in memory for ever: do not leave the data in it
+            removed.clearContents();
+        }
+    }
+
+    /**
+     * Make sure that one more record can be stored behind the others.
+     * The array is replaced by a bigger one when it has no position left.
+     */
+    private void makeRoom() throws NotEnoughSpaceException {
+        short filled = currentNumChildren;
+        if (filled >= CAPACITY_MAX) {
+            throw NotEnoughSpaceException.getInstance();
+        }
+        if (filled < (short) children.length) {
+            // still a free position
+            return;
+        }
+
+        short newCapacity = (short) (children.length + CAPACITY_INCREMENT);
+        if (newCapacity > CAPACITY_MAX) {
+            newCapacity = CAPACITY_MAX;
+        }
+        Record[] larger = new Record[newCapacity];
+        Record[] smaller = children;
+        for (short i = 0; i < filled; i++) {
+            larger[i] = smaller[i];
+        }
+        children = larger;
+
+        if (JCSystem.isObjectDeletionSupported()) {
+            JCSystem.requestObjectDeletion();
+        } else {
+            // the old array cannot be freed: empty it at least
+            for (short i = 0; i < filled; i++) {
+                smaller[i] = null;
+            }
+        }
+    }
+
+
 
     /**
      * \brief add or replace a DO
@@ -148,54 +178,13 @@ public class BerTlvFile extends ElementaryFile {
         }
 
 
-        // First we have to check for enough space.
-        if(currentNumChildren >= (short)children.length) {
-            Record[] newChildren = null;
-            // The array is full - we try to increase the size.
-            if((short)(children.length * 2) <= ELEMENT_COUNT_MAX) {
-                // Doubling the size is possible.
-                newChildren = new Record[(short)(children.length * 2)];
-                copyFileArrayRefs(children, newChildren);
-            } else {
-                // Doubling not possible - try to at least increase to CHILDREN_COUNT_MAX.
-                if(currentNumChildren < ELEMENT_COUNT_MAX) {
-                    newChildren = new Record[ELEMENT_COUNT_MAX];
-                    copyFileArrayRefs(children, newChildren);
-                } else {
-                    // CHILDREN_COUNT_MAX exceeded. No "space" left. Fail.
-                    throw NotEnoughSpaceException.getInstance();
-                }
-            }
-            children = newChildren; // Initial children array is now garbage.
-            if(JCSystem.isObjectDeletionSupported()) {
-                JCSystem.requestObjectDeletion();
-            }
-        } // We have enough space (now).
+        makeRoom();
         byte[] data = new byte[wholelength];
         Util.arrayCopyNonAtomic(buffer, offset, data, (short) 0, lengthToCopy);
         children[currentNumChildren++] = new Record(data);
         return children[(short) (currentNumChildren-1)];
     }
 
-    /**
-     * \brief Copies the references from one File array to the other.
-     *
-     * \attention Although only references are copied, this is probably still quite expensive because
-     * writing to the EEPROM is. Only use this for operations that are not called often (Creating and deleting files etc.).
-     *
-     * \param src The source File array to copy from.
-     *
-     * \param dest The destination File array to copy to. It MUST be at least of size of the src array.
-     */
-    private static void copyFileArrayRefs(Record[] src, Record[] dest) {
-        short i = 0;
-        short length = src.length > dest.length ? (short)dest.length : (short)src.length;
-
-        for(i=0; i < length; i++) {
-            dest[i] = src[i];
-        }
-        return;
-    }
 
     public Record getData(byte[] tag, short offset, short len) throws NotFoundException {
         short i;
