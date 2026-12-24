@@ -31,6 +31,7 @@ import javacard.framework.ISO7816;
 import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.Util;
+import javacard.security.CryptoException;
 import javacard.security.DESKey;
 import javacard.security.KeyBuilder;
 import javacard.security.RandomData;
@@ -63,6 +64,10 @@ public class GidsPINManager {
     private byte[] buffer = null;
     private byte[] sharedKey = null;
     private byte[] status = null;
+    // allocated once: an applet cannot free what getInstance / buildKey return
+    private Cipher cipherDES = null;
+    private DESKey adminKey = null;
+    private RandomData randomData = null;
 
     public GidsPINManager() {
         pin_pin = new GidsPIN(PIN_MAX_TRIES, PIN_MAX_LENGTH, PIN_MIN_LENGTH);
@@ -72,6 +77,19 @@ public class GidsPINManager {
         buffer = JCSystem.makeTransientByteArray((short)40, JCSystem.CLEAR_ON_DESELECT);
         sharedKey = JCSystem.makeTransientByteArray((short)40, JCSystem.CLEAR_ON_DESELECT);
         status = JCSystem.makeTransientByteArray((short)1, JCSystem.CLEAR_ON_DESELECT);
+        cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
+        randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        try {
+            // the working copy of the admin key should not outlive the session
+            adminKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_DES3_3KEY, false);
+        } catch (CryptoException e) {
+            if(e.getReason() == CryptoException.NO_SUCH_ALGORITHM) {
+                // no transient key on this card
+                adminKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+            } else {
+                throw e;
+            }
+        }
     }
 
     private GidsPIN GetPINByReference(byte reference) throws NotFoundException {
@@ -464,7 +482,6 @@ public class GidsPINManager {
         } else {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
-        RandomData randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
         randomData.setSeed(buf, pos, len);
         randomData.generateData(CardChallenge, (short) 0, len);
 
@@ -501,8 +518,7 @@ public class GidsPINManager {
                 ClearChallengeData();
                 ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
             }
-            Cipher cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
-            DESKey key = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+            DESKey key = adminKey;
             key.setKey(((CRTKeyFile)(KeyReference[0])).GetSymmectricKey(), (short) 0);
 
             //decrypt message
@@ -526,7 +542,6 @@ public class GidsPINManager {
             Util.arrayCopy(buffer, (short) 32, sharedKey, (short) 0, (short) 7);
 
             // generate Z2
-            RandomData randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
             randomData.generateData(sharedKey, (short) 7, (short) 7);
 
             // copy R1
@@ -555,8 +570,7 @@ public class GidsPINManager {
             apdu.setOutgoingLength((short)44);
             apdu.sendBytes((short) 0, (short)44);
         } else if (status[0] == EXTERNAL_CHALLENGE) {
-            Cipher cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
-            DESKey key = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+            DESKey key = adminKey;
             key.setKey(((CRTKeyFile)(KeyReference[0])).GetSymmectricKey(), (short) 0);
 
             //decrypt message

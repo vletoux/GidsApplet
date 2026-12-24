@@ -119,6 +119,20 @@ public class PinTests extends GidsBaseTestClass {
     }
 
     @Test
+    public void AuthenticateAdminAfterManyFailures() {
+        // a real card ran out of resources after 32 attempts:
+        // the admin key must still work after many wrong ones
+        byte[] key = DatatypeConverter.parseHexBinary("000000000000000000000000000000000000000000000000");
+        for (int i = 0; i < 50; i++) {
+            authenticateGeneral(key, false);
+            authenticateMutual(key, false);
+        }
+        authenticateGeneral();
+        deauthenticate();
+        authenticateMutual();
+    }
+
+    @Test
     public void testPinFailure() {
         // good PIN
         execute("00 20 00 80 08 31 32 33 34 35 36 37 38");
