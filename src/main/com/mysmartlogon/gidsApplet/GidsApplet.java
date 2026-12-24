@@ -758,6 +758,10 @@ public class GidsApplet extends Applet {
         default:
             ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
         }
+        // OAEP is optional: the card may not have it
+        if (cipher == null) {
+            ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
+        }
         // Get the key - it must be an RSA private key,
         // checks have been done in MANAGE SECURITY ENVIRONMENT.
         CRTKeyFile key = getCurrentKey();
