@@ -2,7 +2,7 @@
 
 <!--
 SPDX-FileCopyrightText: 2016 Vincent Le Toux <vincent.letoux@mysmartlogon.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: MIT
 -->
 
 This page describes step by step how to build the applet and run its unit tests on Windows with VSCode.

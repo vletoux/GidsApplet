@@ -8,3 +8,7 @@ Source: https://github.com/vletoux/GidsApplet
 # Files: src/*
 # Copyright: $YEAR $NAME <$CONTACT>
 # License: ...
+
+Files: docs/images/* docs/vscode-setup.mp4
+Copyright: 2026 Vincent Le Toux <vincent.letoux@mysmartlogon.com>
+License: MIT

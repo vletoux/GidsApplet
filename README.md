@@ -6,7 +6,7 @@ Device Specification) specification
 https://msdn.microsoft.com/en-us/library/windows/hardware/dn642100%28v=vs.85%29.aspx
 Copyright (C) 2016  Vincent Le Toux(vincent.letoux@mysmartlogon.com)
 
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: MIT
 -->
 
 GidsApplet turns a Java Card into a GIDS smart card.
