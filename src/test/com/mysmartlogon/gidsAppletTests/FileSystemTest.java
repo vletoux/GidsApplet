@@ -230,6 +230,29 @@ public class FileSystemTest extends GidsBaseTestClass {
         deauthenticate();
     }
 
+    @Test
+    public void testDeleteFile() {
+        // nobody is authenticated: the master file asks for the PIN or the admin key
+        execute("00 A4 00 0C 02 A0 12");
+        execute("00 E4 00 00", 0x6982);
+        // the admin key file is not an exception
+        execute("00 A4 00 0C 02 B0 80");
+        execute("00 E4 00 00", 0x6982);
+        execute("00 A4 00 0C 02 B0 80");
+        // with the PIN
+        authenticatePin();
+        execute("00 A4 00 0C 02 A0 12");
+        execute("00 E4 00 00");
+        execute("00 A4 00 0C 02 A0 12", 0x6a82);
+        deauthenticate();
+        // with the admin key
+        authenticateGeneral();
+        execute("00 A4 00 0C 02 A0 13");
+        execute("00 E4 00 00");
+        execute("00 A4 00 0C 02 A0 13", 0x6a82);
+        deauthenticate();
+    }
+
     public void createKeyFile(int fileId, String acl) {
         byte[] bacl = DatatypeConverter.parseHexBinary(acl.replaceAll("\\s",""));
 

@@ -488,6 +488,9 @@ public class GidsFileSystem extends ApplicationFile {
         }
 
         // Permissions.
+        // The access mode byte of the files rarely has a rule for the deletion,
+        // so the "delete child" rule of the parent must be satisfied too.
+        fileToDelete.getParentDF().CheckPermission(pinManager, ACL_OP_DF_DELETE_CHILD);
         fileToDelete.CheckPermission(pinManager, ACL_OP_EF_DELETE);
 
         // Update current DF before deletion.
