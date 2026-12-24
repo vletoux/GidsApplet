@@ -256,6 +256,18 @@ public class FileSystemTest extends GidsBaseTestClass {
     }
 
     @Test
+    public void testTruncatedPutData() {
+        authenticatePin();
+        // first APDU of a chain without the length of the DO
+        execute("10 DB A0 10 02 DF 24", 0x6984);
+        // the file can still be used
+        execute("00 CB A0 10 04 5C 02 DF 24 00", 0x6a88);
+        execute("00 DB A0 10 04 DF 24 01 AA");
+        execute("00 CB A0 10 04 5C 02 DF 24 00", "DF2401AA9000");
+        deauthenticate();
+    }
+
+    @Test
     public void testLongFCP() {
         // a FCP of more than 127 bytes has its length coded on 2 bytes (62 81 xx)
         // and its access rules must still be found

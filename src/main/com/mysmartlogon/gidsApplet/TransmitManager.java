@@ -81,6 +81,20 @@ public class TransmitManager {
         chaining_object[PUT_DATA_OBJECT] = null;
     }
 
+    /**
+     * \brief Forget the command chain in progress, if any.
+     *
+     * Else every other command is refused until the applet is selected again.
+     */
+    public void AbortChain() {
+        if (chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] != 0) {
+            chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_INS] = 0;
+            chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_P1P2] = 0;
+            chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS] = 0;
+            clearCachedRecord();
+        }
+    }
+
     public byte[] GetRamBuffer() {
         return ram_buf;
     }

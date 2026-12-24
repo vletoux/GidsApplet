@@ -194,58 +194,67 @@ public class GidsApplet extends Applet {
 
         transmitManager.processChainInitialization(apdu);
 
-        if((buffer[ISO7816.OFFSET_CLA] & 0xE0) == 0) {
-            switch (ins) {
-            case INS_ACTIVATE_FILE:
-                fs.processActivateFile(apdu);
-                break;
-            case INS_CREATE_FILE:
-                fs.processCreateFile(apdu);
-                break;
-            case INS_CHANGE_REFERENCE_DATA:
-                pinManager.processChangeReferenceData(apdu);
-                break;
-            case INS_DELETE_FILE:
-                fs.processDeleteFile(apdu);
-                break;
-            case INS_GENERAL_AUTHENTICATE:
-                pinManager.processGeneralAuthenticate(apdu);
-                break;
-            case INS_GENERATE_ASYMMETRIC_KEYPAIR:
-                processGenerateAsymmetricKeypair(apdu);
-                break;
-            case INS_GET_DATA:
-                processGetData(apdu);
-                break;
-            case INS_GET_RESPONSE:
-                transmitManager.processGetResponse(apdu);
-                break;
-            case INS_MANAGE_SECURITY_ENVIRONMENT:
-                processManageSecurityEnvironment(apdu);
-                break;
-            case INS_PERFORM_SECURITY_OPERATION:
-                processPerformSecurityOperation(apdu);
-                break;
-            case INS_PUT_DATA:
-                processPutData(apdu);
-                break;
-            case INS_RESET_RETRY_COUNTER:
-                pinManager.processResetRetryCounter(apdu);
-                break;
-            case ISO7816.INS_SELECT:
-                fs.processSelectFile(apdu, selectingApplet());
-                break;
-            case INS_TERMINATE_DF:
-                processTerminateDF(apdu);
-                break;
-            case INS_VERIFY:
-                pinManager.processVerify(apdu);
-                break;
-            default:
-                ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
-            } // switch
-        } else {
-            ISOException.throwIt(ISO7816.SW_CLA_NOT_SUPPORTED);
+        try {
+            if((buffer[ISO7816.OFFSET_CLA] & 0xE0) == 0) {
+                switch (ins) {
+                case INS_ACTIVATE_FILE:
+                    fs.processActivateFile(apdu);
+                    break;
+                case INS_CREATE_FILE:
+                    fs.processCreateFile(apdu);
+                    break;
+                case INS_CHANGE_REFERENCE_DATA:
+                    pinManager.processChangeReferenceData(apdu);
+                    break;
+                case INS_DELETE_FILE:
+                    fs.processDeleteFile(apdu);
+                    break;
+                case INS_GENERAL_AUTHENTICATE:
+                    pinManager.processGeneralAuthenticate(apdu);
+                    break;
+                case INS_GENERATE_ASYMMETRIC_KEYPAIR:
+                    processGenerateAsymmetricKeypair(apdu);
+                    break;
+                case INS_GET_DATA:
+                    processGetData(apdu);
+                    break;
+                case INS_GET_RESPONSE:
+                    transmitManager.processGetResponse(apdu);
+                    break;
+                case INS_MANAGE_SECURITY_ENVIRONMENT:
+                    processManageSecurityEnvironment(apdu);
+                    break;
+                case INS_PERFORM_SECURITY_OPERATION:
+                    processPerformSecurityOperation(apdu);
+                    break;
+                case INS_PUT_DATA:
+                    processPutData(apdu);
+                    break;
+                case INS_RESET_RETRY_COUNTER:
+                    pinManager.processResetRetryCounter(apdu);
+                    break;
+                case ISO7816.INS_SELECT:
+                    fs.processSelectFile(apdu, selectingApplet());
+                    break;
+                case INS_TERMINATE_DF:
+                    processTerminateDF(apdu);
+                    break;
+                case INS_VERIFY:
+                    pinManager.processVerify(apdu);
+                    break;
+                default:
+                    ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
+                } // switch
+            } else {
+                ISOException.throwIt(ISO7816.SW_CLA_NOT_SUPPORTED);
+            }
+        } catch (ISOException e) {
+            short reason = e.getReason();
+            if (reason != ISO7816.SW_NO_ERROR && (short) (reason & (short) 0xFF00) != ISO7816.SW_BYTES_REMAINING_00) {
+                // a command of a chain failed: the host will not send the rest of it
+                transmitManager.AbortChain();
+            }
+            throw e;
         }
     }
 

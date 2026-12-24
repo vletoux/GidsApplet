@@ -680,6 +680,10 @@ public class GidsFileSystem extends ApplicationFile {
         if (record == null && TransmitManager.isCommandChainingCLA(apdu)) {
             // handle first chained APDU
             size = UtilTLV.CheckBERTLV(buf, ISO7816.OFFSET_CDATA, (short) (ISO7816.OFFSET_CDATA + lc));
+            // the tag and the length must be complete in the first APDU
+            if (size <= 0) {
+                ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            }
             try {
                 record = bertlvfile.addChildren(buf, ISO7816.OFFSET_CDATA, size, lc);
             } catch(NotEnoughSpaceException e) {
