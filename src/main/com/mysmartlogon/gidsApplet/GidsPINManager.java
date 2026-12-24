@@ -237,14 +237,7 @@ public class GidsPINManager {
     }
 
     /**
-     * \brief Process the VERIFY apdu (INS = 20).
-     *
-     * This apdu is used to verify a PIN and authenticate the user. A counter is used
-     * to limit unsuccessful tries (i.e. brute force attacks).
-     *
-     * \param apdu The apdu.
-     *
-     * \throw ISOException SW_INCORRECT_P1P2, ISO7816.SW_WRONG_LENGTH, SW_PIN_TRIES_REMAINING.
+     * \brief VERIFY command: present the PIN, ask its state or logout.
      */
     public void processVerify(APDU apdu) throws ISOException {
         byte[] buf = apdu.getBuffer();
@@ -300,15 +293,7 @@ public class GidsPINManager {
     }
 
     /**
-     * \brief Process the CHANGE REFERENCE DATA apdu (INS = 24).
-     *
-     * If the state is STATE_CREATION, we can set the PUK without verification.
-     * The state will advance to STATE_INITIALISATION (i.e. the PUK must be set before the PIN).
-     * In a "later" state the user must authenticate himself to be able to change the PIN.
-     *
-     * \param apdu The apdu.
-     *
-     * \throws ISOException SW_INCORRECT_P1P2, ISO7816.SW_WRONG_LENGTH, SW_PIN_TRIES_REMAINING.
+     * \brief CHANGE REFERENCE DATA command: set the PIN during the personalisation, change it afterwards.
      */
     public void processChangeReferenceData(APDU apdu) throws ISOException {
         byte[] buf = apdu.getBuffer();
@@ -382,14 +367,7 @@ public class GidsPINManager {
 
 
     /**
-     * \brief Process the RESET RETRY COUNTER apdu (INS = 2C).
-     *
-     * This is used to unblock the PIN with the PUK and set a new PIN value.
-     *
-     * \param apdu The RESET RETRY COUNTER apdu.
-     *
-     * \throw ISOException SW_COMMAND_NOT_ALLOWED, ISO7816.SW_WRONG_LENGTH, SW_INCORRECT_P1P2,
-     *			SW_PIN_TRIES_REMAINING.
+     * \brief RESET RETRY COUNTER command: the admin unblocks the PIN and can set a new one.
      */
     public void	processResetRetryCounter(APDU apdu) throws ISOException {
         byte[] buf = apdu.getBuffer();
