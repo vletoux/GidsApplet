@@ -1,0 +1,35 @@
+# Clean room rewrite
+
+<!--
+SPDX-FileCopyrightText: 2026 Vincent Le Toux <vincent.letoux@mysmartlogon.com>
+SPDX-License-Identifier: MIT
+-->
+
+GidsApplet started in 2016 from IsoApplet (Philip Wendland, GPL-3.0-or-later). Most of the applet has been
+written since, but a part of the file tree and of the TLV helpers was still the original code.
+This directory documents how this part is replaced by code written independently.
+
+## Method
+
+Two parties which do not share anything but a written specification:
+
+1. The *analyst* reads the existing code and writes a functional specification: what each class and method
+   must do, its inputs, outputs and errors. The specification contains no source code, no pseudo code copied
+   from the implementation, no comment of the original and no name of a local variable.
+   Class and method names are kept when the rest of the applet calls them: they are the interface.
+2. The *implementer* receives the specification only. It has never been given the existing code nor IsoApplet,
+   it works in an empty directory, and it is told not to look for them.
+3. The analyst does not edit the delivered code. If something is wrong, the specification is corrected
+   and the implementer writes again.
+4. The result is checked by the unit tests, the tests on a real card, and a comparison with IsoApplet
+   (identical runs of at least 30 tokens, identical comments). The figures are recorded below.
+
+Known limit: analyst and implementer are both an AI model (Claude). The implementer was started without any
+context, but IsoApplet is public and the model may have seen it during its training. The comparison of step 4
+is the safeguard against a reproduction from memory.
+
+## Log
+
+| Date | Specification | Files | Result |
+|---|---|---|---|
+| 2026-12-24 | [spec-01-file-tree.md](spec-01-file-tree.md) | DedicatedFile, ElementaryFile, Record, NotFoundException, InvalidArgumentsException, NotEnoughSpaceException, UtilTLV (simple TLV helpers) | 35 unit tests pass. Tokens in identical runs of 30: 31 of 2928 in these files (was about 1550), identical comments 0 (was 25). Whole applet: 20.4 % to 13.2 %. Not yet run on a real card. |
