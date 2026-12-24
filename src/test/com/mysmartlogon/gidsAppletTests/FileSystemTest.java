@@ -256,6 +256,22 @@ public class FileSystemTest extends GidsBaseTestClass {
     }
 
     @Test
+    public void testGetAllData() {
+        authenticatePin();
+        // erase an empty DO which is not the last one of the file
+        execute("00 DB A0 10 03 DF 23 00");
+        // the 3 others are returned once
+        execute("00 CB A0 10 02 5C 00 00", "DF21086D73637000000000 DF2206000000000000 DF2010000102030405060708090A0B0C0D0E0F 9000");
+        // fill the file up to 10 DO
+        for (int i = 0x30; i < 0x37; i++) {
+            execute("00 DB A0 10 04 DF " + String.format("%02X", i) + " 01 AA");
+        }
+        execute("00 CB A0 10 02 5C 00 00", "DF21086D73637000000000 DF2206000000000000 DF2010000102030405060708090A0B0C0D0E0F"
+                + " DF3001AA DF3101AA DF3201AA DF3301AA DF3401AA DF3501AA DF3601AA 9000");
+        deauthenticate();
+    }
+
+    @Test
     public void testTruncatedPutData() {
         authenticatePin();
         // first APDU of a chain without the length of the DO

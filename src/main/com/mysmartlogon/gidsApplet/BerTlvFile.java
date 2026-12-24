@@ -93,6 +93,8 @@ public class BerTlvFile extends ElementaryFile {
         // The last children is one ahead, so it is at currentNumChildren.
         if(childNum < currentNumChildren) {
             children[childNum] = children[currentNumChildren];
+            // do not keep the last children twice
+            children[currentNumChildren] = null;
         }
 
         // Clean up the old file object.

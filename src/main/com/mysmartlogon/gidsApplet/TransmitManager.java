@@ -267,7 +267,8 @@ public class TransmitManager {
         short dataCopied = 0;
 
         short pos = chaining_cache[RAM_CHAINING_CACHE_OFFSET_CURRENT_POS];
-        while (records[index] != null) {
+        // the array can be full: there is not always a null entry at the end
+        while (index < (short) records.length && records[index] != null) {
             byte[] data = records[index].GetData();
             short dataToCopy = (short)(data.length - pos);
             if ((short)(dataToCopy + dataCopied) > 512) {
