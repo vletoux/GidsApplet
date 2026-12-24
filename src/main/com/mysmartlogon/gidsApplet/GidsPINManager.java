@@ -32,6 +32,7 @@ import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.Util;
 import javacard.security.DESKey;
+import javacard.security.CryptoException;
 import javacard.security.KeyBuilder;
 import javacard.security.RandomData;
 import javacardx.crypto.Cipher;
@@ -78,15 +79,52 @@ public class GidsPINManager {
         buffer = JCSystem.makeTransientByteArray((short)40, JCSystem.CLEAR_ON_DESELECT);
         sharedKey = JCSystem.makeTransientByteArray((short)40, JCSystem.CLEAR_ON_DESELECT);
         status = JCSystem.makeTransientByteArray((short)1, JCSystem.CLEAR_ON_DESELECT);
-        cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
-        randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        // Some cards do not have all these algorithms. The applet must be installed anyway:
+        // only the admin authentication is lost (see processGeneralAuthenticate)
+        try {
+            cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
+        } catch (CryptoException e) {
+            CheckAlgorithmIsMissing(e);
+        }
+        try {
+            randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        } catch (CryptoException e) {
+            CheckAlgorithmIsMissing(e);
+        }
+        if (randomData == null) {
+            // better than nothing: the challenges are protected below
+            try {
+                randomData = RandomData.getInstance(RandomData.ALG_PSEUDO_RANDOM);
+            } catch (CryptoException e) {
+                CheckAlgorithmIsMissing(e);
+            }
+        }
+        if (cipherDES == null || randomData == null) {
+            return;
+        }
         // a key and a state which never leave the card, chosen at install
-        challengeKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+        try {
+            challengeKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+        } catch (CryptoException e) {
+            CheckAlgorithmIsMissing(e);
+            return;
+        }
         randomData.generateData(buffer, (short) 0, (short) 24);
         challengeKey.setKey(buffer, (short) 0);
         Util.arrayFillNonAtomic(buffer, (short) 0, (short) 24, (byte) 0x00);
         challengeState = new byte[16];
         randomData.generateData(challengeState, (short) 0, (short) 16);
+    }
+
+    /**
+     * \brief Ignore the exception of an algorithm that the card does not have.
+     *
+     * \throw CryptoException any other error
+     */
+    private static void CheckAlgorithmIsMissing(CryptoException e) {
+        if (e.getReason() != CryptoException.NO_SUCH_ALGORITHM) {
+            throw e;
+        }
     }
 
     private GidsPIN GetPINByReference(byte reference) throws NotFoundException {
@@ -409,6 +447,11 @@ public class GidsPINManager {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
         }
 
+        // the admin key is a 3DES key and the card may not have this algorithm
+        if (cipherDES == null || randomData == null) {
+            ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
+        }
+
         // Bytes received must be Lc.
         lc = apdu.setIncomingAndReceive();
 
@@ -502,13 +545,16 @@ public class GidsPINManager {
      */
     private void GenerateChallenge(short len) {
         randomData.generateData(CardChallenge, (short) 0, (short) 16);
-        for (short i = 0; i < (short) 16; i++) {
-            CardChallenge[i] ^= challengeState[i];
+        // no key if the card could not create it at install: the generator is then used alone
+        if (challengeKey != null) {
+            for (short i = 0; i < (short) 16; i++) {
+                CardChallenge[i] ^= challengeState[i];
+            }
+            cipherDES.init(challengeKey, Cipher.MODE_ENCRYPT);
+            cipherDES.doFinal(CardChallenge, (short) 0, (short) 16, CardChallenge, (short) 0);
+            // the next challenge depends on this one
+            Util.arrayCopy(CardChallenge, (short) 0, challengeState, (short) 0, (short) 16);
         }
-        cipherDES.init(challengeKey, Cipher.MODE_ENCRYPT);
-        cipherDES.doFinal(CardChallenge, (short) 0, (short) 16, CardChallenge, (short) 0);
-        // the next challenge depends on this one
-        Util.arrayCopy(CardChallenge, (short) 0, challengeState, (short) 0, (short) 16);
         if (len < (short) 16) {
             Util.arrayFillNonAtomic(CardChallenge, len, (short) (16 - len), (byte) 0x00);
         }
