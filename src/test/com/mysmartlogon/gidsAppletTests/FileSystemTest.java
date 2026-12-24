@@ -52,8 +52,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // **mutual or external authentication only**
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB082, "87 00 20 FF");
+        authenticatePin();
         testPutKey(0x82, 0x6982);
         deauthenticate();
         authenticateGeneral();
@@ -66,8 +66,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // **pin authentication only**
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB083, "87 00 10 FF");
+        authenticatePin();
         deauthenticate();
         authenticateGeneral();
         testPutKey(0x83, 0x6982);
@@ -83,8 +83,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // pin authentication only or general authenticate
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB084, "87 00 30 FF");
+        authenticatePin();
         testPutKey(0x84, 0x9000);
         deauthenticate();
         authenticateGeneral();
@@ -98,8 +98,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // never
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB085, "87 00 FF FF");
+        authenticatePin();
         testPutKey(0x85, 0x6982);
         deauthenticate();
         authenticateGeneral();
@@ -113,8 +113,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // allowed
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB086, "87 00 00 FF");
+        authenticatePin();
         testPutKey(0x86, 0x9000);
         deauthenticate();
         authenticateGeneral();
@@ -128,8 +128,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // **pin authentication only**
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB087, "87 00 90 FF");
+        authenticatePin();
         deauthenticate();
         authenticateGeneral();
         testPutKey(0x87, 0x6982);
@@ -145,8 +145,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         // **mutual or external authentication only**
         // get data
         // never
-        authenticatePin();
         createKeyFile(0xB088, "87 00 A0 FF");
+        authenticatePin();
         testPutKey(0x88, 0x6982);
         deauthenticate();
         authenticateGeneral();
@@ -154,9 +154,11 @@ public class FileSystemTest extends GidsBaseTestClass {
         deauthenticate();
 
         // no ACL
-        authenticatePin();
+        authenticateGeneral();
         execute("00E000001662148201188302B089A50BA4098001028301809501C0");
         execute("0044000000");
+        deauthenticate();
+        authenticatePin();
         testPutKey(0x89, 0x9000);
         deauthenticate();
         testPutKey(0x89, 0x9000);
@@ -165,8 +167,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         deauthenticate();
 
         // media: contactonly operation
-        authenticatePin();
         createKeyFile(0xB090, "87 00 91 FF");
+        authenticatePin();
         deauthenticate();
         testPutKey(0x90, 0x6982);
         simulator.changeProtocol("T=CL");
@@ -180,8 +182,8 @@ public class FileSystemTest extends GidsBaseTestClass {
         deauthenticate();
 
         // media: contactless only operation
-        authenticatePin();
         createKeyFile(0xB091, "87 00 92 FF");
+        authenticatePin();
         deauthenticate();
         testPutKey(0x91, 0x6982);
         authenticatePin();
@@ -299,8 +301,25 @@ public class FileSystemTest extends GidsBaseTestClass {
     public void createKeyFile(int fileId, String acl) {
         byte[] bacl = DatatypeConverter.parseHexBinary(acl.replaceAll("\\s",""));
 
+        // this key can be used as an admin key: only the admin can create it
+        authenticateGeneral();
         execute("00 E0 00 00 " + String.format("%02X", bacl.length + 0x18) + " 62" + String.format("%02X", bacl.length + 0x16) + "82 01 18 83 02" + String.format("%04X", fileId) + "8C " + String.format("%02X", bacl.length) + DatatypeConverter.printHexBinary(bacl) + "A5 0B A4 09 80 01 02 83 01 80 95 01 C0");
         execute("0044000000");
+        deauthenticate();
+    }
+
+    @Test
+    public void testAdminKeyCreation() {
+        // the PIN can create a file, but not a key which can be used as an admin key
+        authenticatePin();
+        execute("00 E0 00 00 1C 62 1A 82 01 18 83 02 B0 8A 8C 04 87 00 20 FF A5 0B A4 09 80 01 02 83 01 8A 95 01 C0", 0x6982);
+        // a RSA key is fine
+        execute("00 E0 00 00 49 62 47 82 01 18 83 02 B0 81 8C 05 8F 10 10 10 00 A5 37 B8 09 80 01 06 83 01 81 95 01 40 B8 09 80 01 86 83 01 81 95 01 40 B8 09 80 01 46 83 01 81 95 01 40 B6 09 80 01 16 83 01 81 95 01 40 B6 09 80 01 56 83 01 81 95 01 40");
+        // the PIN can delete the admin key but cannot put its own in place
+        execute("00 A4 00 0C 02 B0 80");
+        execute("00 E4 00 00");
+        execute("00 E0 00 00 1C 62 1A 82 01 18 83 02 B0 80 8C 04 87 00 20 FF A5 0B A4 09 80 01 02 83 01 80 95 01 C0", 0x6982);
+        deauthenticate();
     }
 
     @Test

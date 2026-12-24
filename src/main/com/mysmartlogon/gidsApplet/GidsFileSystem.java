@@ -308,6 +308,13 @@ public class GidsFileSystem extends ApplicationFile {
             }
             CRTKeyFile.CheckCRT(fci, pos, len);
             ((DedicatedFile)currentlySelectedFiles[OFFSET_CURRENT_DF]).CheckPermission(pinManager, ACL_OP_DF_CREATE_EF);
+            // GIDS, "Administrative Key": once the application is operational, the creation
+            // of a key which can be used as an admin key requires an external or a mutual
+            // authentication, in addition to the create file condition of the DF.
+            // Else the PIN would be enough to replace the admin key.
+            if (getState() == STATE_OPERATIONAL_ACTIVATED && CRTKeyFile.IsAdminKey(fci, pos)) {
+                pinManager.CheckACL((byte) 0xA0);
+            }
             fciEEPROM = new byte[length];
             Util.arrayCopy(fci, offset, fciEEPROM, (short) 0, length);
             return new CRTKeyFile(fileID, fciEEPROM, (short) (pos - offset), len);

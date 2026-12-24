@@ -60,6 +60,40 @@ public class CRTKeyFile extends ElementaryFile {
         }
     }
 
+    /**
+     * \brief Tell if the key described by this CRT can be used as an admin key.
+     *
+     * It is a key with a CRT of type A4 (authentication) whose usage qualifier
+     * allows the external or the mutual authentication (bit 8).
+     *
+     * \param fcp The buffer containing the CRT.
+     * \param pos The position of the tag A5.
+     */
+    public static boolean IsAdminKey(byte[] fcp, short pos) throws InvalidArgumentsException {
+        short len = UtilTLV.decodeLengthField(fcp, (short)(pos+1));
+        short end;
+        pos += 1 + UtilTLV.getLengthFieldLength(fcp, (short)(pos+1));
+        end = (short) (pos + len);
+        while (pos < end) {
+            byte tag = fcp[pos];
+            len = UtilTLV.decodeLengthField(fcp, (short)(pos+1));
+            pos += 1 + UtilTLV.getLengthFieldLength(fcp, (short)(pos+1));
+            if (tag == (byte) 0xA4) {
+                try {
+                    short usage = UtilTLV.findTag(fcp, pos, len, (byte) 0x95);
+                    if (UtilTLV.decodeLengthField(fcp, (short)(usage+1)) == 1
+                            && (fcp[(short)(usage+2)] & (byte) 0x80) != 0) {
+                        return true;
+                    }
+                } catch (NotFoundException e) {
+                    // no usage qualifier in this template
+                }
+            }
+            pos += len;
+        }
+        return false;
+    }
+
     void clearContents() {
         if (symmetricKey != null) {
             symmetricKey.clearKey();
