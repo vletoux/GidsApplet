@@ -100,4 +100,16 @@ public class CryptoTest extends GidsBaseTestClass {
         execute("00 2A 9E 9A 14 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10 11 12 13 00", 0x6985);
     }
 
+    @Test
+    public void importKeyErrors() {
+        authenticatePin();
+        execute("00 E0 00 00 25 62 23 82 01 18 83 02 B0 81 8C 05 8F 10 10 10 00 A5 13 B6 06 83 01 81 95 01 40 B6 09 80 01 56 83 01 81 95 01 40");
+        execute("00 44 00 00 00");
+        // the modulus is announced with 128 bytes but the key stops after 10 bytes
+        execute("00 DB 3F FF 1E 70 1C 84 01 81 A5 17 83 01 02 87 12 30 10 02 01 00 02 81 80 C1 11 11 11 11 11 11 11 11 11", 0x6984);
+        // the key file is still usable
+        execute("00 47 00 00 08 AC 06 80 01 06 83 01 81 8c");
+        deauthenticate();
+    }
+
 }

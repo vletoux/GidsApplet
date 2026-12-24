@@ -12,6 +12,7 @@ package com.mysmartlogon.gidsApplet;
 import javacard.framework.ISO7816;
 import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
+import javacard.framework.SystemException;
 import javacard.framework.Util;
 import javacard.security.CryptoException;
 import javacard.security.DESKey;
@@ -197,6 +198,8 @@ public class CRTKeyFile extends ElementaryFile {
             len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
 
             pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+            // the key must be inside the buffer
+            CheckInside(pos, len, (short) buffer.length);
             if (keytype == 1) {
                 importSymmetricKey(buffer, pos, len);
             } else if (keytype == 2) {
@@ -204,16 +207,43 @@ public class CRTKeyFile extends ElementaryFile {
             } else {
                 ISOException.throwIt(ISO7816.SW_DATA_INVALID);
             }
+        } catch (ISOException e) {
+            // the import has chosen its status word (key size not supported, memory full ...): keep it
+            ReleaseFailedImport();
+            throw e;
         } catch (Exception e) {
+            ReleaseFailedImport();
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
 
+    }
+
+    /**
+     * \brief Free the key objects of an import which did not succeed.
+     *
+     * They are not referenced anymore but they stay in the persistent memory
+     * until the next collection.
+     */
+    private static void ReleaseFailedImport() {
+        if(JCSystem.isObjectDeletionSupported()) {
+            JCSystem.requestObjectDeletion();
+        }
+    }
+
+    /**
+     * \brief Check that a value does not go past the end of the data it is in.
+     */
+    private static void CheckInside(short pos, short len, short end) throws InvalidArgumentsException {
+        if (pos < 0 || len < 0 || pos > end || len > (short) (end - pos)) {
+            throw InvalidArgumentsException.getInstance();
+        }
     }
 
     private void importRsaKey(byte[] buffer, short offset, short length) throws InvalidArgumentsException {
 
         short pos = offset;
         short len = 0;
+        short end = (short) (offset + length);
         RSAPrivateCrtKey rsaPrKey = null;
         RSAPublicKey rsaPuKey = null;
         if (buffer[pos] != 0x30) {
@@ -221,6 +251,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if (len > (short) (length +2)) {
             throw InvalidArgumentsException.getInstance();
         }
@@ -240,6 +271,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -249,10 +281,10 @@ public class CRTKeyFile extends ElementaryFile {
             rsaPrKey = (RSAPrivateCrtKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_CRT_PRIVATE, keysize, false);
             rsaPuKey = (RSAPublicKey) KeyBuilder.buildKey(KeyBuilder.TYPE_RSA_PUBLIC, keysize, false);
         } catch(CryptoException e) {
-            if(e.getReason() == CryptoException.NO_SUCH_ALGORITHM) {
-                ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
-            }
-            ISOException.throwIt(ISO7816.SW_UNKNOWN);
+            // the card does not have this key size
+            ThrowAllocationError(e.getReason() == CryptoException.NO_SUCH_ALGORITHM);
+        } catch(SystemException e) {
+            ThrowAllocationError(false);
         }
         rsaPuKey.setModulus(buffer, pos, len);
         pos += len;
@@ -262,6 +294,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
 
         rsaPuKey.setExponent(buffer, pos, len);
         pos += len;
@@ -271,6 +304,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         pos += len;
         // P
         if (buffer[pos] != 0x02) {
@@ -278,6 +312,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         // the minidriver may prepend a 00 before (len = len+1) and the javacards don't like it => remove the 00
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
@@ -289,14 +324,8 @@ public class CRTKeyFile extends ElementaryFile {
             pos--;
             buffer[pos] = (byte) 0x00;
         }
-        try {
-            rsaPrKey.setP(buffer, pos, len);
-        } catch(CryptoException e) {
-            if(e.getReason() == CryptoException.ILLEGAL_VALUE) {
-                ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-            }
-            ISOException.throwIt(ISO7816.SW_UNKNOWN);
-        }
+        // a component refused by the card ends in SW_DATA_INVALID (see importKey)
+        rsaPrKey.setP(buffer, pos, len);
         pos += len;
         // Q
         if (buffer[pos] != 0x02) {
@@ -304,6 +333,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -321,6 +351,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if (((len & 0x0F) == (byte) 0x01) && (buffer[pos] == 0)) {
             len -= 1;
             pos++;
@@ -338,6 +369,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -355,6 +387,7 @@ public class CRTKeyFile extends ElementaryFile {
         }
         len = UtilTLV.decodeLengthField(buffer, (short)(pos+1));
         pos += 1 + UtilTLV.getLengthFieldLength(buffer, (short)(pos+1));
+        CheckInside(pos, len, end);
         if ((len & 0x0F) == (byte) 1 && buffer[pos] == 0) {
             len -= 1;
             pos++;
@@ -382,6 +415,19 @@ public class CRTKeyFile extends ElementaryFile {
         }
     }
 
+    /**
+     * \brief Status word when a key object cannot be created.
+     *
+     * \param notSupported true if the card does not have the algorithm or the key size.
+     *			Else the memory is considered as full.
+     */
+    private static void ThrowAllocationError(boolean notSupported) {
+        if (notSupported) {
+            ISOException.throwIt(ISO7816.SW_FUNC_NOT_SUPPORTED);
+        }
+        ISOException.throwIt(ISO7816.SW_FILE_FULL);
+    }
+
     private void importSymmetricKey(byte[] buffer, short offset, short length) {
         // only a 3DES key with 3 keys can be used by GENERAL AUTHENTICATE
         if (length != (short) 24) {
@@ -390,7 +436,14 @@ public class CRTKeyFile extends ElementaryFile {
         if (symmetricKey == null) {
             // a key object and not a byte array: the platform protects it
             // the previous key, if any, is kept if the allocation fails
-            symmetricKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+            try {
+                symmetricKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+            } catch(CryptoException e) {
+                // the card does not have 3DES
+                ThrowAllocationError(e.getReason() == CryptoException.NO_SUCH_ALGORITHM);
+            } catch(SystemException e) {
+                ThrowAllocationError(false);
+            }
         }
         symmetricKey.setKey(buffer, offset);
         // the key MUST NOT remain in buf
