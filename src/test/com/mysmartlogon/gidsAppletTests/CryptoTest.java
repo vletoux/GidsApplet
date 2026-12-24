@@ -79,6 +79,19 @@ public class CryptoTest extends GidsBaseTestClass {
     }
 
     @Test
+    public void selectKeyWithoutAlgorithm() {
+        authenticatePin();
+        // the first template of this key has no algorithm (tag 80)
+        execute("00 E0 00 00 25 62 23 82 01 18 83 02 B0 81 8C 05 8F 10 10 10 00 A5 13 B6 06 83 01 81 95 01 40 B6 09 80 01 56 83 01 81 95 01 40");
+        execute("00 44 00 00 00");
+        // the search goes on with the second one
+        execute("00 22 41 B6 06 80 01 56 84 01 81");
+        // and stops if nothing matches
+        execute("00 22 41 B6 06 80 01 16 84 01 81", 0x6984);
+        deauthenticate();
+    }
+
+    @Test
     public void signAfterDeauthentication() {
         // authenticate
         execute("00 20 00 80 08 31 32 33 34 35 36 37 38");

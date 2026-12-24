@@ -129,11 +129,13 @@ public class CRTKeyFile extends ElementaryFile {
     public void CheckUsage(byte operation, byte algRef) throws NotFoundException {
         short innerPos = (short) (posCRT+2), pos = 0;
         short innerLen = 0, len = 0;
+        // end of the CRT
+        short end = (short) (posCRT+2+lenCRT);
         boolean found = false;
         while( !found) {
             // Search the operation tag. If not found, then raise an error
             try {
-                innerPos = UtilTLV.findTag(fcp, innerPos, lenCRT, operation);
+                innerPos = UtilTLV.findTag(fcp, innerPos, (short) (end - innerPos), operation);
                 innerLen = UtilTLV.decodeLengthField(fcp, (short)(innerPos+1));
             } catch (NotFoundException e) {
                 throw NotFoundException.getInstance();
@@ -152,8 +154,7 @@ public class CRTKeyFile extends ElementaryFile {
                     break;
                 }
             } catch (NotFoundException e) {
-                // search next tag
-                continue;
+                // no algorithm in this template: search the next one
             } catch (InvalidArgumentsException e) {
                 throw NotFoundException.getInstance();
             }
