@@ -102,7 +102,9 @@ public abstract class File {
 
         short pos;
         try {
-            pos = UtilTLV.findTag(fcp, (short) 2, fcp[(short)1], (byte) 0x8C);
+            // the length of the FCP can be coded on more than one byte
+            short lengthFieldLength = UtilTLV.getLengthFieldLength(fcp, (short) 1);
+            pos = UtilTLV.findTag(fcp, (short) (1 + lengthFieldLength), UtilTLV.decodeLengthField(fcp, (short) 1), (byte) 0x8C);
 
         } catch (NotFoundException e) {
             pos = -1;

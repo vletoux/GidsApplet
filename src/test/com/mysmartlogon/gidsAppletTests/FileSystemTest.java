@@ -254,6 +254,33 @@ public class FileSystemTest extends GidsBaseTestClass {
     }
 
     @Test
+    public void testLongFCP() {
+        // a FCP of more than 127 bytes has its length coded on 2 bytes (62 81 xx)
+        // and its access rules must still be found
+        StringBuilder padding = new StringBuilder();
+        for (int i = 0; i < 0x78; i++) {
+            padding.append("00");
+        }
+        authenticatePin();
+        // nobody can read or write this file
+        execute("00 E0 00 00 89 62 81 86 82 01 39 83 02 A0 20 8C 03 03 FF FF 85 78" + padding);
+        execute("00 44 00 00 00");
+        execute("00 DB A0 20 05 DF 30 02 CA FE", 0x6982);
+        execute("00 CB A0 20 04 5C 02 DF 30 00", 0x6982);
+        deauthenticate();
+        execute("00 DB A0 20 05 DF 30 02 CA FE", 0x6982);
+        execute("00 CB A0 20 04 5C 02 DF 30 00", 0x6982);
+        // the PIN can write this one and everybody can read it
+        authenticatePin();
+        execute("00 E0 00 00 89 62 81 86 82 01 39 83 02 A0 21 8C 03 03 30 00 85 78" + padding);
+        execute("00 44 00 00 00");
+        execute("00 DB A0 21 05 DF 30 02 CA FE");
+        deauthenticate();
+        execute("00 DB A0 21 05 DF 30 02 CA FE", 0x6982);
+        execute("00 CB A0 21 04 5C 02 DF 30 00", "DF3002CAFE9000");
+    }
+
+    @Test
     public void testTerminateDF() {
         // the master file of the Microsoft profile (8C 03 03 30 30) has no rule
         // for the termination: nobody can do it
