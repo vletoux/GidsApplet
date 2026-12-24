@@ -119,6 +119,22 @@ public class PinTests extends GidsBaseTestClass {
     }
 
     @Test
+    public void testAdminKeyLength() {
+        authenticateGeneral();
+        // the admin key is a 3DES key of 24 bytes: 16 or 25 bytes are refused
+        execute("00 DB 3F FF 1E 70 1C 84 01 80 A5 17 87 10 01 02 03 04 05 06 07 08 01 02 03 04 05 06 07 08 88 03 B0 73 DC", 0x6984);
+        execute("00 DB 3F FF 27 70 25 84 01 80 A5 20 87 19 01 02 03 04 05 06 07 08 01 02 03 04 05 06 07 08 01 02 03 04 05 06 07 08 09 88 03 B0 73 DC", 0x6984);
+        deauthenticate();
+        // and the previous key is still there
+        authenticateGeneral();
+        // replace it
+        execute("00 DB 3F FF 26 70 24 84 01 80 A5 1F 87 18 11 12 13 14 15 16 17 18 21 22 23 24 25 26 27 28 31 32 33 34 35 36 37 38 88 03 B0 73 DC");
+        deauthenticate();
+        authenticateGeneral(DatatypeConverter.parseHexBinary("010203040506070801020304050607080102030405060708"), false);
+        authenticateGeneral(DatatypeConverter.parseHexBinary("111213141516171821222324252627283132333435363738"), true);
+    }
+
+    @Test
     public void testChallengesAreDifferent() {
         // the challenge must not depend on what the host sends:
         // the same request twice must not give the same challenge

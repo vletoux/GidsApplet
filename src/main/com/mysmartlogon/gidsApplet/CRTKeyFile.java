@@ -31,6 +31,7 @@ import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.Util;
 import javacard.security.CryptoException;
+import javacard.security.DESKey;
 import javacard.security.KeyBuilder;
 import javacard.security.RSAPrivateCrtKey;
 import javacard.security.RSAPublicKey;
@@ -45,7 +46,7 @@ public class CRTKeyFile extends ElementaryFile {
 
     private RSAPublicKey rsaPublicKey = null;
     private RSAPrivateCrtKey rsaPrivateKey = null;
-    private byte[] symmetricKey = null;
+    private DESKey symmetricKey = null;
 
     public CRTKeyFile(short fileID, byte[] fileControlInformation, short pos, short len) {
         super(fileID, fileControlInformation);
@@ -61,6 +62,7 @@ public class CRTKeyFile extends ElementaryFile {
 
     void clearContents() {
         if (symmetricKey != null) {
+            symmetricKey.clearKey();
             symmetricKey = null;
         }
         if (rsaPublicKey != null) {
@@ -363,13 +365,29 @@ public class CRTKeyFile extends ElementaryFile {
     }
 
     private void importSymmetricKey(byte[] buffer, short offset, short length) {
-        clearContents();
-        byte[] key = new byte[length];
-        Util.arrayCopyNonAtomic(buffer, offset, key, (short) 0, length);
-        this.symmetricKey = key;
+        // only a 3DES key with 3 keys can be used by GENERAL AUTHENTICATE
+        if (length != (short) 24) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        if (symmetricKey == null) {
+            // a key object and not a byte array: the platform protects it
+            // the previous key, if any, is kept if the allocation fails
+            symmetricKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+        }
+        symmetricKey.setKey(buffer, offset);
+        // the key MUST NOT remain in buf
+        Util.arrayFillNonAtomic(buffer, offset, length, (byte)0x00);
     }
 
-    public byte[] GetSymmectricKey() {
+    /**
+     * \brief Get the symmetric key of this file.
+     *
+     * \throw ISOException SW_CONDITIONS_NOT_SATISFIED if no key has been imported.
+     */
+    public DESKey GetSymmetricKey() {
+        if (symmetricKey == null || !symmetricKey.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         return symmetricKey;
     }
 }

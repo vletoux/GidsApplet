@@ -31,7 +31,6 @@ import javacard.framework.ISO7816;
 import javacard.framework.ISOException;
 import javacard.framework.JCSystem;
 import javacard.framework.Util;
-import javacard.security.CryptoException;
 import javacard.security.DESKey;
 import javacard.security.KeyBuilder;
 import javacard.security.RandomData;
@@ -64,9 +63,8 @@ public class GidsPINManager {
     private byte[] buffer = null;
     private byte[] sharedKey = null;
     private byte[] status = null;
-    // allocated once: an applet cannot free what getInstance / buildKey return
+    // allocated once: an applet cannot free what getInstance returns
     private Cipher cipherDES = null;
-    private DESKey adminKey = null;
     private RandomData randomData = null;
     // protection of the challenges against a weak random generator (see GenerateChallenge)
     private DESKey challengeKey = null;
@@ -89,17 +87,6 @@ public class GidsPINManager {
         Util.arrayFillNonAtomic(buffer, (short) 0, (short) 24, (byte) 0x00);
         challengeState = new byte[16];
         randomData.generateData(challengeState, (short) 0, (short) 16);
-        try {
-            // the working copy of the admin key should not outlive the session
-            adminKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_DES3_3KEY, false);
-        } catch (CryptoException e) {
-            if(e.getReason() == CryptoException.NO_SUCH_ALGORITHM) {
-                // no transient key on this card
-                adminKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
-            } else {
-                throw e;
-            }
-        }
     }
 
     private GidsPIN GetPINByReference(byte reference) throws NotFoundException {
@@ -550,8 +537,7 @@ public class GidsPINManager {
                 ClearChallengeData();
                 ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
             }
-            DESKey key = adminKey;
-            key.setKey(((CRTKeyFile)(KeyReference[0])).GetSymmectricKey(), (short) 0);
+            DESKey key = ((CRTKeyFile)(KeyReference[0])).GetSymmetricKey();
 
             //decrypt message
             cipherDES.init(key, Cipher.MODE_DECRYPT);
@@ -602,8 +588,7 @@ public class GidsPINManager {
             apdu.setOutgoingLength((short)44);
             apdu.sendBytes((short) 0, (short)44);
         } else if (status[0] == EXTERNAL_CHALLENGE) {
-            DESKey key = adminKey;
-            key.setKey(((CRTKeyFile)(KeyReference[0])).GetSymmectricKey(), (short) 0);
+            DESKey key = ((CRTKeyFile)(KeyReference[0])).GetSymmetricKey();
 
             //decrypt message
             cipherDES.init(key, Cipher.MODE_DECRYPT);
