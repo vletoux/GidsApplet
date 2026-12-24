@@ -11,9 +11,10 @@
         "src/import2048"
     ],
     "java.project.referencedLibraries": [
-        "ext/sdks/jc305u4_kit/lib/api_classic*.jar",
+        // jcardsim contains the Java Card API (javacard.*) too. Do not add api_classic.jar
+        // of ext/sdks here: it has only stubs and the tests fail if it is found first.
+        "ext/jcardsim-*.jar",
         "build/deps/*.jar",
-        "test-lib/**/*.jar",
-        "ext/jcardsim-*.jar"
+        "test-lib/**/*.jar"
     ]
 }
