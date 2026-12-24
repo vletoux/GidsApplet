@@ -119,6 +119,32 @@ public class PinTests extends GidsBaseTestClass {
     }
 
     @Test
+    public void testChallengesAreDifferent() {
+        // the challenge must not depend on what the host sends:
+        // the same request twice must not give the same challenge
+        execute("00 22 81 A4 03 83 01 80");
+        ResponseAPDU first = execute("00 87 00 00 04 7C 02 81 00 00");
+        ResponseAPDU second = execute("00 87 00 00 04 7C 02 81 00 00");
+        assertFalse(Arrays.equals(first.getBytes(), second.getBytes()));
+        // same for a mutual authentication with a constant host challenge
+        String request = "00 87 00 00 14 7C 12 81 10 00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 00";
+        first = execute(request);
+        second = execute(request);
+        assertFalse(Arrays.equals(first.getBytes(), second.getBytes()));
+        // even after a reset of the card
+        simulator.reset();
+        execute("00A4040409A0000003974254465900");
+        execute("00 22 81 A4 03 83 01 80");
+        ResponseAPDU third = execute(request);
+        assertFalse(Arrays.equals(first.getBytes(), third.getBytes()));
+        assertFalse(Arrays.equals(second.getBytes(), third.getBytes()));
+        // and the authentication still works
+        authenticateGeneral();
+        deauthenticate();
+        authenticateMutual();
+    }
+
+    @Test
     public void AuthenticateAdminAfterManyFailures() {
         // a real card ran out of resources after 32 attempts:
         // the admin key must still work after many wrong ones

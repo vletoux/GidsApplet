@@ -68,6 +68,9 @@ public class GidsPINManager {
     private Cipher cipherDES = null;
     private DESKey adminKey = null;
     private RandomData randomData = null;
+    // protection of the challenges against a weak random generator (see GenerateChallenge)
+    private DESKey challengeKey = null;
+    private byte[] challengeState = null;
 
     public GidsPINManager() {
         pin_pin = new GidsPIN(PIN_MAX_TRIES, PIN_MAX_LENGTH, PIN_MIN_LENGTH);
@@ -79,6 +82,13 @@ public class GidsPINManager {
         status = JCSystem.makeTransientByteArray((short)1, JCSystem.CLEAR_ON_DESELECT);
         cipherDES = Cipher.getInstance(Cipher.ALG_DES_CBC_NOPAD, false);
         randomData = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        // a key and a state which never leave the card, chosen at install
+        challengeKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES, KeyBuilder.LENGTH_DES3_3KEY, false);
+        randomData.generateData(buffer, (short) 0, (short) 24);
+        challengeKey.setKey(buffer, (short) 0);
+        Util.arrayFillNonAtomic(buffer, (short) 0, (short) 24, (byte) 0x00);
+        challengeState = new byte[16];
+        randomData.generateData(challengeState, (short) 0, (short) 16);
         try {
             // the working copy of the admin key should not outlive the session
             adminKey = (DESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_DES_TRANSIENT_DESELECT, KeyBuilder.LENGTH_DES3_3KEY, false);
@@ -482,8 +492,7 @@ public class GidsPINManager {
         } else {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
-        randomData.setSeed(buf, pos, len);
-        randomData.generateData(CardChallenge, (short) 0, len);
+        GenerateChallenge(len);
 
         pos = 0;
         buf[pos++] = (byte) 0x7C;
@@ -493,6 +502,29 @@ public class GidsPINManager {
         Util.arrayCopyNonAtomic(CardChallenge, (short) 0, buf, pos, len);
         apdu.setOutgoingAndSend((short)0, (short) (len + 4));
         return true;
+    }
+
+    /**
+     * \brief Generate the card challenge.
+     *
+     * The output of the random generator is not used directly: it is mixed with
+     * a persistent state and encrypted with a key known only by the card.
+     * If the generator is weak or repeats itself (after a reset for example),
+     * the challenges are still all different and cannot be predicted.
+     * Nothing coming from the host is used.
+     */
+    private void GenerateChallenge(short len) {
+        randomData.generateData(CardChallenge, (short) 0, (short) 16);
+        for (short i = 0; i < (short) 16; i++) {
+            CardChallenge[i] ^= challengeState[i];
+        }
+        cipherDES.init(challengeKey, Cipher.MODE_ENCRYPT);
+        cipherDES.doFinal(CardChallenge, (short) 0, (short) 16, CardChallenge, (short) 0);
+        // the next challenge depends on this one
+        Util.arrayCopy(CardChallenge, (short) 0, challengeState, (short) 0, (short) 16);
+        if (len < (short) 16) {
+            Util.arrayFillNonAtomic(CardChallenge, len, (short) (16 - len), (byte) 0x00);
+        }
     }
 
     /**
