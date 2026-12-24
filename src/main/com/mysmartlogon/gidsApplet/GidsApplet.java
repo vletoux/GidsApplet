@@ -677,6 +677,23 @@ public class GidsApplet extends Applet {
     }
 
     /**
+     * \brief Get the key selected by MANAGE SECURITY ENVIRONMENT.
+     *
+     * The permission was checked when the key was selected, but the PIN can
+     * have been reset since (VERIFY with P2=82), so it is checked again.
+     *
+     * \throw ISOException SW_CONDITIONS_NOT_SATISFIED, SW_SECURITY_STATUS_NOT_SATISFIED.
+     */
+    private CRTKeyFile getCurrentKey() {
+        CRTKeyFile key = (CRTKeyFile) currentKey[0];
+        if (key == null) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        key.CheckPermission(pinManager, File.ACL_OP_KEY_MANAGE_SEC_ENV);
+        return key;
+    }
+
+    /**
      * \brief Decipher the data from the apdu using the private key referenced by
      * 			an earlier MANAGE SECURITY ENVIRONMENT apdu.
      *
@@ -717,7 +734,7 @@ public class GidsApplet extends Applet {
         }
         // Get the key - it must be an RSA private key,
         // checks have been done in MANAGE SECURITY ENVIRONMENT.
-        CRTKeyFile key = (CRTKeyFile) currentKey[0];
+        CRTKeyFile key = getCurrentKey();
         PrivateKey theKey = key.GetPrivateKey();
 
         // Check the length of the cipher.
@@ -759,7 +776,7 @@ public class GidsApplet extends Applet {
         short sigLen = 0;
         PrivateKey rsaKey = null;
         byte[] ram_buf = transmitManager.GetRamBuffer();
-        CRTKeyFile key = (CRTKeyFile) currentKey[0];
+        CRTKeyFile key = getCurrentKey();
 
         switch((byte) (currentAlgorithmRef[0] & 0xF0)) {
         case (byte) 0x10:
